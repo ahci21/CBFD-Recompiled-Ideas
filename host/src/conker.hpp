@@ -416,6 +416,12 @@ namespace conker {
         void add_options(recomp::config::Config& config);
     }
 
+    // mp_tail_spin.cpp: Multiplayer: Tail Spin, the story's hover in multiplayer.
+    namespace mp_tail_spin {
+        // conker_config.cpp: the option, on the General tab.
+        void add_options(recomp::config::Config& config);
+    }
+
     // aim_camera.cpp: Aiming Camera, over the shoulder while aiming a gun.
     namespace aim_camera {
         // From the game thread: whether player 1's camera was over the shoulder in its last update.

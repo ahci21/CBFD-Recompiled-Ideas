@@ -17,8 +17,12 @@
 //
 // The bar is player 1's alone, so only while their view is the whole screen (not split), and with six pieces at most
 // (it has no room for more). Not on the netplay harness, where game memory has to be the same on every machine.
+//
+// Started with CONKER_AIM_LOG set, the log tells each time what's shown changes, and why.
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <variant>
 #include <vector>
@@ -35,7 +39,7 @@ extern "C" void func_150900F0(uint8_t* rdram, recomp_context* ctx);
 extern "C" void func_1518CA04(uint8_t* rdram, recomp_context* ctx);
 
 namespace {
-    const std::string health_option = "mp_health_bar";
+    const std::string health_option = "mp_health_style";
     enum class Health : uint32_t { Icons, Chocolate };
 
     constexpr gpr in_arena = (gpr)(int32_t)0x800BE616;
@@ -43,22 +47,53 @@ namespace {
     constexpr gpr health = (gpr)(int32_t)0x800CC49A;
     constexpr gpr stay_frames = (gpr)(int32_t)0x800D2444;
     constexpr gpr bar_model = (gpr)(int32_t)0x800D2588;
+    constexpr gpr pieces_shown = (gpr)(int32_t)0x800D2456;
+    constexpr gpr bar_place = (gpr)(int32_t)0x800D2428;
+    constexpr gpr first_scale = (gpr)(int32_t)0x800D2410;
     constexpr uint32_t bar_model_id = 0xB8;
     constexpr int most_pieces = 6;
 
     // Multiplayer's HUD asked for player 1's health this frame, and it was left to the bar.
     bool asked = false;
 
-    bool wanted(uint8_t* rdram) {
-        if (conker::netplay_profile::active() || MEM_BU(0, in_arena) == 0 || MEM_BU(0, health) > most_pieces) {
-            return false;
-        }
+    // Why the bar isn't shown, or nothing when it is.
+    const char* kept_off(uint8_t* rdram) {
+        if (conker::netplay_profile::active()) return "netplay";
+        if (MEM_BU(0, in_arena) == 0) return "not an arena";
+        if (MEM_BU(0, health) > most_pieces) return "too much health";
         recomp::config::Config* config = recompui::config::find_option_config(health_option);
         if (config == nullptr || static_cast<Health>(std::get<uint32_t>(config->get_option_value(health_option))) != Health::Chocolate) {
-            return false;
+            return "the setting";
         }
         const uint32_t camera = (uint32_t)MEM_W(0, player_camera);
-        return camera >= 0x80000000u && camera < 0x80800000u && conker::reticle::whole_screen(rdram, (gpr)(int32_t)camera);
+        if (camera < 0x80000000u || camera >= 0x80800000u) return "no camera";
+        return conker::reticle::whole_screen(rdram, (gpr)(int32_t)camera) ? nullptr : "a split screen";
+    }
+
+    bool wanted(uint8_t* rdram) {
+        return kept_off(rdram) == nullptr;
+    }
+
+    void log_drawing(uint8_t* rdram, bool draw) {
+        static const bool log = std::getenv("CONKER_AIM_LOG") != nullptr;
+        if (!log) {
+            return;
+        }
+        const char* reason = kept_off(rdram);
+        const char* what = draw ? "drawn" : reason != nullptr ? reason : "the HUD shows no health";
+        const uint32_t now = MEM_BU(0, health), pieces = MEM_BU(0, pieces_shown);
+        static const char* last_what = nullptr;
+        static uint32_t last_now = ~0u, last_pieces = ~0u;
+        if (what == last_what && now == last_now && pieces == last_pieces) {
+            return;
+        }
+        last_what = what;
+        last_now = now;
+        last_pieces = pieces;
+        const uint32_t x = (uint32_t)MEM_W(0, bar_place), scale = (uint32_t)MEM_W(0, first_scale);
+        std::printf("[chocolate] %s: health %u, pieces %u, at %08X (float), first piece's scale %08X, model %08X\n", what, now,
+            pieces, x, scale, (uint32_t)MEM_W(0, bar_model));
+        std::fflush(stdout);
     }
 
     // A context to call the game with, its stack below the hooked function's. f_odd points into the context it's of.
@@ -78,7 +113,7 @@ void conker::mp_chocolate::add_options(recomp::config::Config& config) {
         "How your health is shown in multiplayer. <recomp-color primary>Chocolate Bar</recomp-color> is the story's, in "
         "3D, its pieces falling off as you're hurt, while one player has the whole screen (not in split screen or "
         "netplay matches). <recomp-color primary>Icons</recomp-color> matches the original game.",
-        choices, Health::Icons);
+        choices, Health::Chocolate);
 }
 #endif
 
@@ -118,7 +153,11 @@ extern "C" void conker_mp_chocolate_draw(uint8_t* rdram, recomp_context* ctx) {
         func_150900F0(rdram, &call);
         ctx->r2 = call.r2;
     }
-    else if (MEM_W(0, bar_model) != 0 && !wanted(rdram)) {
+    log_drawing(rdram, draw);
+    if (draw) {
+        return;
+    }
+    if (MEM_W(0, bar_model) != 0 && !wanted(rdram)) {
         // The setting turned off, or the screen split: the model is let go, as the game does.
         prepare_call(call, ctx);
         call.r4 = bar_model_id;

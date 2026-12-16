@@ -711,6 +711,13 @@ func = "func_1508FD38"
 before_vram = 0x1508FDBC
 text = "{ extern void conker_mp_chocolate_draw(uint8_t*, recomp_context*); conker_mp_chocolate_draw(rdram, ctx); }"
 
+# Multiplayer: Tail Spin (host/src/mp_tail_spin.cpp): the hover at the end of the jump (func_1505F298) is skipped in
+# the arenas ($t4, about to be tested; $s0 the character).
+[[patches.hook]]
+func = "func_1505F298"
+before_vram = 0x1506010C
+text = "{ extern void conker_mp_tail_spin(uint8_t*, recomp_context*); conker_mp_tail_spin(rdram, ctx); }"
+
 # Aiming Camera (host/src/aim_camera.cpp): over the shoulder while aiming a gun in the look mode. func_15120158 has
 # just had the camera's distance and height set for what's aimed (func_151216F8 returned, $s0 the camera).
 [[patches.hook]]
