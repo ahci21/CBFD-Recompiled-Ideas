@@ -718,6 +718,23 @@ func = "func_1505F298"
 before_vram = 0x1506010C
 text = "{ extern void conker_mp_tail_spin(uint8_t*, recomp_context*); conker_mp_tail_spin(rdram, ctx); }"
 
+# Melee in multiplayer (host/src/mp_melee.cpp): a character's weapon is run by func_1506045C ($s1 the character), which
+# calls the strike without one (func_150642AC, $s0 the character) by $t7.
+[[patches.hook]]
+func = "func_1506045C"
+before_vram = 0x15060498
+text = "{ extern void conker_mp_melee_frame(uint8_t*, recomp_context*); conker_mp_melee_frame(rdram, ctx); }"
+
+[[patches.hook]]
+func = "func_1506045C"
+before_vram = 0x15060738
+text = "{ extern void conker_mp_melee_call(uint8_t*, recomp_context*); conker_mp_melee_call(rdram, ctx); }"
+
+[[patches.hook]]
+func = "func_150642AC"
+before_vram = 0x15064950
+text = "{ extern void conker_mp_melee_strike(uint8_t*, recomp_context*); conker_mp_melee_strike(rdram, ctx); }"
+
 # Aiming Camera (host/src/aim_camera.cpp): over the shoulder while aiming a gun in the look mode. func_15120158 has
 # just had the camera's distance and height set for what's aimed (func_151216F8 returned, $s0 the camera).
 [[patches.hook]]
