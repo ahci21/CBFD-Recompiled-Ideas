@@ -423,6 +423,16 @@ namespace conker {
         // From the game thread, each frame in an arena (mp_chocolate.cpp): with CONKER_AIM_LOG, tells of each
         // player's character as it changes.
         void log_characters(uint8_t* rdram);
+        // Whether a character (its object) is a squirrel, by its model.
+        bool is_squirrel(uint8_t* rdram, gpr character);
+    }
+
+    // mp_melee.cpp: Multiplayer: Melee, a strike on a button of its own.
+    namespace mp_melee {
+        // conker_config.cpp: the option, on the General tab.
+        void add_options(recomp::config::Config& config);
+        // The Melee hotkey was pressed (frontend.cpp, on the main thread).
+        void press();
     }
 
     // aim_camera.cpp: Aiming Camera, over the shoulder while aiming a gun.

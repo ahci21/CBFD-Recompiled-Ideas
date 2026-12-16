@@ -58,10 +58,11 @@ namespace {
         return models >= 0x80000000u && models < 0x80800000u ? MEM_BU(0, (gpr)(int32_t)models) : no_model;
     }
 
-    bool is_squirrel(uint8_t* rdram, gpr character) {
-        const uint32_t loaded = MEM_BU(0x4, character), first = first_model(rdram, character);
-        return std::any_of(std::begin(squirrels), std::end(squirrels), [=](uint8_t model) { return model == loaded || model == first; });
-    }
+}
+
+bool conker::mp_tail_spin::is_squirrel(uint8_t* rdram, gpr character) {
+    const uint32_t loaded = MEM_BU(0x4, character), first = first_model(rdram, character);
+    return std::any_of(std::begin(squirrels), std::end(squirrels), [=](uint8_t model) { return model == loaded || model == first; });
 }
 
 void conker::mp_tail_spin::log_characters(uint8_t* rdram) {
@@ -113,7 +114,7 @@ extern "C" void conker_mp_tail_spin(uint8_t* rdram, recomp_context* ctx) {
         return;
     }
     const TailSpin who = setting();
-    if (who == TailSpin::Off || (who == TailSpin::Squirrels && !is_squirrel(rdram, ctx->r16))) {
+    if (who == TailSpin::Off || (who == TailSpin::Squirrels && !conker::mp_tail_spin::is_squirrel(rdram, ctx->r16))) {
         return;
     }
     if (logging && (MEM_W(0, pressed_buttons) & 0x8000)) {

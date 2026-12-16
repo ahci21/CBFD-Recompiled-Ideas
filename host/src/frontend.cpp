@@ -659,6 +659,7 @@ namespace {
             { GameInput::LOAD_STATE, conker::save_states::load, false },
             { GameInput::NEXT_STATE_SLOT, conker::save_states::next_slot, false },
             { GameInput::TOGGLE_TEXTURE_PACK, conker::texture_packs::toggle_originals, false },
+            { GameInput::MELEE, conker::mp_melee::press, false },
         };
         const bool active = ultramodern::is_game_started() && !recompinput::game_input_disabled();
         for (Hotkey& hotkey : hotkeys) {

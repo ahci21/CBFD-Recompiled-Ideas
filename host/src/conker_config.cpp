@@ -249,6 +249,7 @@ void conker::init_config() {
     conker::more_bots::add_options(general_config);
     conker::mp_chocolate::add_options(general_config);
     conker::mp_tail_spin::add_options(general_config);
+    conker::mp_melee::add_options(general_config);
     conker::notices::add_options(general_config);
     conker::local_achievements::add_options(general_config);
     conker::save_states::add_options(general_config);
