@@ -1016,3 +1016,9 @@ text = "{ extern void conker_more_bots_rank_name_other(uint8_t*, recomp_context*
 func = "func_151EA15C"
 before_vram = 0x151EABC0
 text = "{ extern void conker_more_bots_score_rank_name(uint8_t*, recomp_context*); conker_more_bots_score_rank_name(rdram, ctx); }"
+
+# The rain's splashes, every frame while it rains: drops on the screen too (host/src/screen_effects.cpp).
+[[patches.hook]]
+func = "func_15179B14"
+before_vram = 0x15179B14
+text = "{ extern void conker_rain(uint8_t*, recomp_context*); conker_rain(rdram, ctx); }"

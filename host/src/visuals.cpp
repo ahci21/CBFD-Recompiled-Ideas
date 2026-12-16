@@ -1,5 +1,6 @@
 // The Visuals tab: effects on the finished picture as RT64 shows it (rt64.patch, render/rt64_conker_post.h): a glow
-// round what's bright, colour, sharpness, darker corners and a television's lines. Each has its strength, and Visual
+// round what's bright, a star and rays from the lights, colour, sharpness, darker corners and a television's lines, and
+// what lands on the screen while playing (screen_effects.cpp). Each has its strength, and Visual
 // Style sets them all at once:
 // - Original: none. RT64 then shows the picture as it did without any of this.
 // - Enhanced: the same game, its lights glowing and its colours a little fuller and warmer.
@@ -25,14 +26,15 @@
 
 namespace RT64 {
     // Each 0 to 1, but saturation and warmth (-1 to 1).
-    void setPostEffectStrengths(float bloom, float contrast, float saturation, float warmth, float sharpen, float vignette, float crt);
+    void setPostEffectStrengths(float bloom, float contrast, float saturation, float warmth, float sharpen, float vignette, float crt,
+        float glare, float rays);
 }
 
 namespace {
     enum class Style : uint32_t { Original, Enhanced, RetroTV, Custom };
     const std::string style_option = "visual_style";
 
-    // The effects, in setPostEffectStrengths' order, and each style's strengths, in percent.
+    // The effects, in setPostEffectStrengths' order and then screen_effects.cpp's, and each style's strengths, in percent.
     struct Effect {
         std::string id;
         const char* name;
@@ -40,9 +42,9 @@ namespace {
         double lowest;
         double enhanced, retro;
     };
-    const std::array<Effect, 7> effects = {{
+    const std::array<Effect, 13> effects = {{
         { "visual_glow", "Glow",
-            "Fire, lava, lamps and shots glow softly round their edges. Only what's bright does.", 0.0, 55.0, 35.0 },
+            "Fire, lava, lamps and shots glow softly round their edges. Only what's bright does.", 0.0, 100.0, 35.0 },
         { "visual_contrast", "Contrast",
             "Darkens the shadows and brightens the lights a little, without losing either.", 0.0, 12.0, 10.0 },
         { "visual_saturation", "Saturation",
@@ -52,10 +54,22 @@ namespace {
         { "visual_sharpness", "Sharpness",
             "Brings out the edges and the textures' detail, with no halos.", 0.0, 30.0, 0.0 },
         { "visual_vignette", "Darker Corners",
-            "Darkens the picture slightly toward its corners.", 0.0, 25.0, 30.0 },
+            "Darkens the picture slightly toward its corners.", 0.0, 0.0, 30.0 },
         { "visual_tv", "TV Screen",
             "The lines and the red, green and blue stripes of a television of the game's time, its colours running "
             "together a little. In a small window the lines fade out, as they need a few pixels each.", 0.0, 0.0, 75.0 },
+        { "visual_glare", "Glare",
+            "A star of fine rays round the brightest lights, as a camera sees them.", 0.0, 40.0, 0.0 },
+        { "visual_rays", "Light Rays",
+            "Soft beams out of a strong light in view.", 0.0, 40.0, 0.0 },
+        { "visual_blood", "Screen: Blood",
+            "Blood lands on the edges of the screen as you're hurt, runs down and dries off.", 0.0, 80.0, 0.0 },
+        { "visual_water", "Screen: Water",
+            "The picture sways under water, and drops run down the screen as you come up.", 0.0, 80.0, 0.0 },
+        { "visual_dirt", "Screen: Dirt",
+            "Explosions and heavy blows close by throw dirt on the screen and shake it a little.", 0.0, 70.0, 0.0 },
+        { "visual_low_health", "Screen: Low Health",
+            "With one or two chocolates left the colours fade, and the screen's edges beat.", 0.0, 60.0, 0.0 },
     }};
 
     // A style is being set: the strengths changing with it aren't changed by hand.
@@ -94,7 +108,8 @@ void conker::visuals::add_options(recomp::config::Config& config) {
     config.add_enum_option(style_option, "Visual Style",
         "How the picture is shown. The game's models, textures and drawing stay its own. "
         "<recomp-color primary>Original</recomp-color>: as it is. "
-        "<recomp-color primary>Enhanced</recomp-color>: lights that glow, and fuller, warmer colours. "
+        "<recomp-color primary>Enhanced</recomp-color>: lights that glow, fuller and warmer colours, and blood, water and "
+        "dirt on the screen (while one player has all of it). "
         "<recomp-color primary>Retro TV</recomp-color>: as on a television of its time. "
         "<recomp-color primary>Custom</recomp-color>: the strengths below as you set them. While playing, F9 compares it "
         "with the original. For cleaner edges and skies, see also Graphics: Anti-Aliasing and High Precision Framebuffers.",
@@ -130,13 +145,15 @@ void conker::visuals::update() {
     if (config == nullptr) {
         return;
     }
-    std::array<float, 7> strengths{};
+    std::array<float, 13> strengths{};
     if (!shown_original) {
         for (size_t i = 0; i < effects.size(); i++) {
             strengths[i] = std::clamp((float)(std::get<double>(config->get_option_value(effects[i].id)) / 100.0), -1.0f, 1.0f);
         }
     }
-    RT64::setPostEffectStrengths(strengths[0], strengths[1], strengths[2], strengths[3], strengths[4], strengths[5], strengths[6]);
+    RT64::setPostEffectStrengths(strengths[0], strengths[1], strengths[2], strengths[3], strengths[4], strengths[5], strengths[6],
+        strengths[7], strengths[8]);
+    conker::screen_effects::update({ strengths[9], strengths[10], strengths[11], strengths[12] });
 }
 
 void conker::visuals::toggle_original() {

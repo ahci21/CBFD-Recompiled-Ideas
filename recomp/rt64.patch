@@ -2947,10 +2947,10 @@ index 5a331aa..77773ca 100644
                      if (resetTicks) {
 diff --git a/src/render/rt64_conker_post.cpp b/src/render/rt64_conker_post.cpp
 new file mode 100644
-index 0000000..1b54c0f
+index 0000000..eae43f4
 --- /dev/null
 +++ b/src/render/rt64_conker_post.cpp
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,138 @@
 +//
 +// RT64
 +//
@@ -2966,10 +2966,16 @@ index 0000000..1b54c0f
 +namespace RT64 {
 +    static std::mutex postEffectsMutex;
 +    static ConkerPostEffects currentPostEffects;
++    static ConkerPostMoment currentPostMoment;
 +
 +    bool ConkerPostEffects::any() const {
 +        return (bloom != 0.0f) || (contrast != 0.0f) || (saturation != 0.0f) || (warmth != 0.0f) || (sharpen != 0.0f) ||
-+            (vignette != 0.0f) || (crt != 0.0f);
++            (vignette != 0.0f) || (crt != 0.0f) || (glare != 0.0f) || (rays != 0.0f);
++    }
++
++    bool ConkerPostMoment::any() const {
++        return ((blood[0] | blood[1] | blood[2] | blood[3] | dirt[0] | dirt[1] | surfaced) != 0) || (rain > 0.0f) ||
++            (underwater > 0.0f) || (lowHealth > 0.0f) || (shakeX != 0.0f) || (shakeY != 0.0f);
 +    }
 +
 +    void setPostEffects(const ConkerPostEffects &effects) {
@@ -2977,8 +2983,20 @@ index 0000000..1b54c0f
 +        currentPostEffects = effects;
 +    }
 +
-+    void setPostEffectStrengths(float bloom, float contrast, float saturation, float warmth, float sharpen, float vignette, float crt) {
-+        setPostEffects({ bloom, contrast, saturation, warmth, sharpen, vignette, crt });
++    void setPostEffectStrengths(float bloom, float contrast, float saturation, float warmth, float sharpen, float vignette, float crt,
++        float glare, float rays)
++    {
++        setPostEffects({ bloom, contrast, saturation, warmth, sharpen, vignette, crt, glare, rays });
++    }
++
++    void setPostMoment(const uint32_t *landed, const float *v) {
++        std::scoped_lock lock(postEffectsMutex);
++        currentPostMoment = { { landed[0], landed[1], landed[2], landed[3] }, { landed[4], landed[5] }, landed[6], v[0], v[1], v[2], v[3], v[4], v[5] };
++    }
++
++    ConkerPostMoment postMoment() {
++        std::scoped_lock lock(postEffectsMutex);
++        return currentPostMoment;
 +    }
 +
 +    ConkerPostEffects postEffects() {
@@ -2991,14 +3009,15 @@ index 0000000..1b54c0f
 +    static constexpr float BloomThreshold = 0.68f;
 +
 +    void ConkerPost::renderBloom(RenderDevice *device, RenderCommandList *commandList, const ShaderLibrary *shaderLibrary,
-+        RenderTexture *texture, hlslpp::float2 videoResolution, hlslpp::float2 textureResolution)
++        RenderTexture *texture, hlslpp::float2 videoResolution, hlslpp::float2 textureResolution, const ConkerPostEffects &effects)
 +    {
 +        const float videoWidth = videoResolution.x, videoHeight = videoResolution.y;
 +        const float textureWidth = textureResolution.x, textureHeight = textureResolution.y;
 +        const uint32_t height = BloomHeight;
 +        const uint32_t width = std::clamp(uint32_t(std::lround(float(height) * videoWidth / std::max(videoHeight, 1.0f))), 16U, 2048U);
 +        if ((targets[0].texture == nullptr) || (targetWidth != width) || (targetHeight != height)) {
-+            for (BloomTarget &target : targets) {
++            for (BloomTarget *each : { &targets[0], &targets[1], &glareTarget }) {
++                BloomTarget &target = *each;
 +                target.framebuffer.reset();
 +                target.texture = device->createTexture(RenderTextureDesc::ColorTarget(width, height, ShaderLibrary::ConkerBloomFormat));
 +                const RenderTexture *attachment = target.texture.get();
@@ -3019,10 +3038,7 @@ index 0000000..1b54c0f
 +        commandList->setGraphicsPipelineLayout(shaderLibrary->conkerBloom.pipelineLayout.get());
 +        commandList->setVertexBuffers(0, nullptr, 0, nullptr);
 +
-+        // The bright parts into the first, across into the second and down into the first again.
-+        for (uint32_t mode = 0; mode < 3; mode++) {
-+            BloomTarget &target = targets[mode & 1];
-+            RenderTexture *input = (mode == 0) ? texture : targets[(mode & 1) ^ 1].texture.get();
++        auto draw = [&](uint32_t mode, RenderTexture *input, BloomTarget &target) {
 +            if (mode > 0) {
 +                commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(input, RenderTextureLayout::SHADER_READ));
 +            }
@@ -3035,6 +3051,10 @@ index 0000000..1b54c0f
 +            interop::ConkerBloomCB constants;
 +            constants.mode = mode;
 +            constants.threshold = BloomThreshold;
++            constants.glare = effects.glare;
++            constants.rays = effects.rays;
++            constants.aspect = float(width) / float(height);
++            constants.padding = 0.0f;
 +            if (mode == 0) {
 +                constants.uvScale = { videoWidth / textureWidth, videoHeight / textureHeight };
 +                constants.uvStep = { 0.25f / float(width), 0.25f / float(height) };
@@ -3046,10 +3066,24 @@ index 0000000..1b54c0f
 +                constants.uvLimit = { 1.0f, 1.0f };
 +            }
 +
-+            bloomSets[mode]->setTexture(bloomSets[mode]->gInput, input, RenderTextureLayout::SHADER_READ);
-+            commandList->setGraphicsDescriptorSet(bloomSets[mode]->get(), 0);
++            ConkerBloomDescriptorSet &set = *bloomSets[mode];
++            set.setTexture(set.gInput, input, RenderTextureLayout::SHADER_READ);
++            commandList->setGraphicsDescriptorSet(set.get(), 0);
 +            commandList->setGraphicsPushConstants(0, &constants);
 +            commandList->drawInstanced(3, 1, 0, 0);
++        };
++
++        // The bright parts into the first; their star and rays from there; then across into the second and down into the
++        // first again.
++        draw(0, texture, targets[0]);
++        if ((effects.glare > 0.0f) || (effects.rays > 0.0f)) {
++            draw(3, targets[0].texture.get(), glareTarget);
++            commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(glareTarget.texture.get(), RenderTextureLayout::SHADER_READ));
++        }
++
++        if (effects.bloom > 0.0f) {
++            draw(1, targets[0].texture.get(), targets[1]);
++            draw(2, targets[1].texture.get(), targets[0]);
 +        }
 +
 +        commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(targets[0].texture.get(), RenderTextureLayout::SHADER_READ));
@@ -3057,15 +3091,16 @@ index 0000000..1b54c0f
 +};
 diff --git a/src/render/rt64_conker_post.h b/src/render/rt64_conker_post.h
 new file mode 100644
-index 0000000..2e02d91
+index 0000000..27af6e9
 --- /dev/null
 +++ b/src/render/rt64_conker_post.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,76 @@
 +//
 +// RT64
 +//
 +// Conker: effects on the finished picture as it's shown: a glow round what's bright, colour, sharpness, darker corners
-+// and a television's lines. What's drawn over the picture (the menus, the host's own overlays) isn't touched; the
++// and a television's lines; a star and rays from the lights; and what lands on the screen: blood, water and dirt, with
++// the picture under water and with little health left. What's drawn over the picture (the menus, the host's own overlays) isn't touched; the
 +// game's HUD, part of the picture, is. With none on, VIRenderer shows the picture as it always has.
 +//
 +
@@ -3086,13 +3121,35 @@ index 0000000..2e02d91
 +        float sharpen = 0.0f;
 +        float vignette = 0.0f;
 +        float crt = 0.0f;
++        float glare = 0.0f;
++        float rays = 0.0f;
 +
 +        bool any() const;
 +    };
 +
 +    // Set by the game's host, from any thread, and read as each frame is shown.
 +    void setPostEffects(const ConkerPostEffects &effects);
-+    void setPostEffectStrengths(float bloom, float contrast, float saturation, float warmth, float sharpen, float vignette, float crt);
++    void setPostEffectStrengths(float bloom, float contrast, float saturation, float warmth, float sharpen, float vignette, float crt,
++        float glare, float rays);
++
++    // What's on the screen now, as the shader takes it (shared/rt64_conker_post.h): what has landed on it, packed, and
++    // the rest from 0 to 1, but the shake (shares of the picture) and the time (seconds).
++    struct ConkerPostMoment {
++        uint32_t blood[4] = {};
++        uint32_t dirt[2] = {};
++        uint32_t surfaced = 0;
++        float rain = 0.0f;
++        float underwater = 0.0f;
++        float lowHealth = 0.0f;
++        float shakeX = 0.0f, shakeY = 0.0f;
++        float time = 0.0f;
++
++        bool any() const;
++    };
++
++    // landed: 4 of blood, 2 of dirt, then surfaced. values: rain, underwater, low health, the shake's x and y, the time.
++    void setPostMoment(const uint32_t *landed, const float *values);
++    ConkerPostMoment postMoment();
 +    ConkerPostEffects postEffects();
 +
 +    struct ConkerPost {
@@ -3103,21 +3160,22 @@ index 0000000..2e02d91
 +        };
 +
 +        BloomTarget targets[2];
++        BloomTarget glareTarget;
 +        uint32_t targetWidth = 0;
 +        uint32_t targetHeight = 0;
-+        std::unique_ptr<ConkerBloomDescriptorSet> bloomSets[3];
++        std::unique_ptr<ConkerBloomDescriptorSet> bloomSets[4];
 +        std::unique_ptr<ConkerPostDescriptorSet> postSet;
 +
-+        // Makes the glow of the part of the texture that's shown (in pixels). The texture has to be readable by then.
++        // Makes the glow, and the star and rays if they're on, of the part of the texture that's shown (in pixels). The texture has to be readable by then.
 +        void renderBloom(RenderDevice *device, RenderCommandList *commandList, const ShaderLibrary *shaderLibrary,
-+            RenderTexture *texture, hlslpp::float2 videoResolution, hlslpp::float2 textureResolution);
++            RenderTexture *texture, hlslpp::float2 videoResolution, hlslpp::float2 textureResolution, const ConkerPostEffects &effects);
 +    };
 +};
 diff --git a/src/render/rt64_descriptor_sets.h b/src/render/rt64_descriptor_sets.h
-index 69a82ac..543f205 100644
+index 69a82ac..ea74395 100644
 --- a/src/render/rt64_descriptor_sets.h
 +++ b/src/render/rt64_descriptor_sets.h
-@@ -659,6 +659,43 @@ namespace RT64 {
+@@ -659,6 +659,45 @@ namespace RT64 {
          }
      };
  
@@ -3142,6 +3200,7 @@ index 69a82ac..543f205 100644
 +    struct ConkerPostDescriptorSet : RenderDescriptorSetBase {
 +        uint32_t gInput;
 +        uint32_t gBloom;
++        uint32_t gGlare;
 +        uint32_t gSampler;
 +
 +        ConkerPostDescriptorSet(const SamplerLibrary &samplerLibrary, RenderDevice *device = nullptr) {
@@ -3149,7 +3208,8 @@ index 69a82ac..543f205 100644
 +            builder.begin();
 +            gInput = builder.addTexture(1);
 +            gBloom = builder.addTexture(2);
-+            gSampler = builder.addImmutableSampler(3, &sampler);
++            gGlare = builder.addTexture(3);
++            gSampler = builder.addImmutableSampler(4, &sampler);
 +            builder.end();
 +
 +            if (device != nullptr) {
@@ -4210,7 +4270,7 @@ index 9131697..9c74131 100644
          void reloadReplacements(bool clearQueue, uint64_t exclusiveDbHash = 0);
          bool loadReplacementDirectory(const ReplacementDirectory &replacementDirectory);
 diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
-index b4ff4e9..858383c 100644
+index b4ff4e9..48ae04d 100644
 --- a/src/render/rt64_vi_renderer.cpp
 +++ b/src/render/rt64_vi_renderer.cpp
 @@ -4,10 +4,63 @@
@@ -4277,16 +4337,17 @@ index b4ff4e9..858383c 100644
      // VIRenderer
  
      VIRenderer::VIRenderer() { }
-@@ -41,7 +94,62 @@ namespace RT64 {
+@@ -41,7 +94,75 @@ namespace RT64 {
          return windowCenter + relativeCoordinate * relativeScale;
      }
  
 +    void VIRenderer::prepareEffects(const RenderParams &p) {
 +        conkerEffects = postEffects();
-+        if (conkerEffects.bloom > 0.0f) {
++        conkerMoment = postMoment();
++        if ((conkerEffects.bloom > 0.0f) || (conkerEffects.glare > 0.0f) || (conkerEffects.rays > 0.0f)) {
 +            conkerPost.renderBloom(p.device, p.commandList, p.shaderLibrary, p.texture,
 +                computeHDSize(hlslpp::float2(p.vi->fbSize()), p.resolutionScale, p.downsamplingScale),
-+                { float(p.textureWidth), float(p.textureHeight) });
++                { float(p.textureWidth), float(p.textureHeight) }, conkerEffects);
 +        }
 +    }
 +
@@ -4296,11 +4357,13 @@ index b4ff4e9..858383c 100644
 +            conkerPost.postSet = std::make_unique<ConkerPostDescriptorSet>(p.shaderLibrary->samplerLibrary, p.device);
 +        }
 +
-+        // Without a glow its texture isn't sampled, but there has to be one.
++        // Without a glow, or a star or rays, its texture isn't sampled, but there has to be one.
 +        const bool hasBloom = (conkerEffects.bloom > 0.0f);
++        const bool hasGlare = (conkerEffects.glare > 0.0f) || (conkerEffects.rays > 0.0f);
 +        ConkerPostDescriptorSet &set = *conkerPost.postSet;
 +        set.setTexture(set.gInput, p.texture, RenderTextureLayout::SHADER_READ);
 +        set.setTexture(set.gBloom, hasBloom ? conkerPost.targets[0].texture.get() : p.texture, RenderTextureLayout::SHADER_READ);
++        set.setTexture(set.gGlare, hasGlare ? conkerPost.glareTarget.texture.get() : p.texture, RenderTextureLayout::SHADER_READ);
 +
 +        RenderViewport viewport;
 +        RenderRect scissor;
@@ -4321,7 +4384,17 @@ index b4ff4e9..858383c 100644
 +        constants.vignette = conkerEffects.vignette;
 +        constants.crt = conkerEffects.crt;
 +        constants.pixelScaling = (p.filtering != UserConfiguration::Filtering::Linear) ? 1 : 0;
-+        constants.padding = 0;
++        constants.glare = hasGlare ? 1.0f : 0.0f;
++        constants.blood = { conkerMoment.blood[0], conkerMoment.blood[1], conkerMoment.blood[2], conkerMoment.blood[3] };
++        constants.dirt = { conkerMoment.dirt[0], conkerMoment.dirt[1] };
++        constants.surfaced = conkerMoment.surfaced;
++        constants.rain = conkerMoment.rain;
++        constants.underwater = conkerMoment.underwater;
++        constants.lowHealth = conkerMoment.lowHealth;
++        constants.time = conkerMoment.time;
++        constants.padding0 = 0.0f;
++        constants.shake = { conkerMoment.shakeX, conkerMoment.shakeY };
++        constants.padding1 = { 0.0f, 0.0f };
 +
 +        p.commandList->setPipeline(shader.pipeline.get());
 +        p.commandList->setGraphicsPipelineLayout(shader.pipelineLayout.get());
@@ -4332,7 +4405,7 @@ index b4ff4e9..858383c 100644
 +    }
 +
      void VIRenderer::render(const RenderParams &p) {
-+        if (conkerEffects.any()) {
++        if (conkerEffects.any() || conkerMoment.any()) {
 +            renderWithEffects(p);
 +            return;
 +        }
@@ -4340,7 +4413,7 @@ index b4ff4e9..858383c 100644
          const ShaderRecord *shader = nullptr;
          const RenderSampler *sampler = nullptr;
          switch (p.filtering) {
-@@ -108,6 +216,18 @@ namespace RT64 {
+@@ -108,6 +229,18 @@ namespace RT64 {
          hlslpp::float4 viViewRect = vi.viewRectangle() * sdSize.xyxy;
          hlslpp::float4 viCropRect = vi.cropRectangle() * sdSize.xyxy;
  
@@ -4360,10 +4433,10 @@ index b4ff4e9..858383c 100644
          hlslpp::float2 topLeftViewport = fromSDtoHD({ float(viViewRect.x), float(viViewRect.y) }, sdSize, hdSize);
          hlslpp::float2 bottomRightViewport = fromSDtoHD({ float(viViewRect.x + viViewRect.z), float(viViewRect.y + viViewRect.w) }, sdSize, hdSize);
 diff --git a/src/render/rt64_vi_renderer.h b/src/render/rt64_vi_renderer.h
-index 8a3782a..246ccea 100644
+index 8a3782a..508669e 100644
 --- a/src/render/rt64_vi_renderer.h
 +++ b/src/render/rt64_vi_renderer.h
-@@ -7,13 +7,23 @@
+@@ -7,13 +7,24 @@
  #include "common/rt64_user_configuration.h"
  #include "hle/rt64_vi.h"
  
@@ -4384,10 +4457,11 @@ index 8a3782a..246ccea 100644
          const RenderSampler *descriptorSetSampler = nullptr;
 +        ConkerPost conkerPost; // Conker: the effects on the picture, and those this frame is shown with.
 +        ConkerPostEffects conkerEffects;
++        ConkerPostMoment conkerMoment;
  
          struct RenderParams {
              RenderDevice *device = nullptr;
-@@ -34,6 +44,9 @@ namespace RT64 {
+@@ -34,6 +45,9 @@ namespace RT64 {
          VIRenderer();
          ~VIRenderer();
          void render(const RenderParams &p);
@@ -4400,15 +4474,15 @@ index 8a3782a..246ccea 100644
 \ No newline at end of file
 diff --git a/src/shaders/ConkerBloomPS.hlsl b/src/shaders/ConkerBloomPS.hlsl
 new file mode 100644
-index 0000000..eab1252
+index 0000000..2ab134f
 --- /dev/null
 +++ b/src/shaders/ConkerBloomPS.hlsl
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,114 @@
 +//
 +// RT64
 +//
 +// Conker: the glow of the picture's bright parts (render/rt64_conker_post.h): taken out of it into a small picture,
-+// then blurred across and down.
++// then blurred across and down. And, from the same small picture, their star (glare) and their rays.
 +//
 +
 +#include "shared/rt64_conker_post.h"
@@ -4430,6 +4504,58 @@ index 0000000..eab1252
 +    return color * share * share;
 +}
 +
++// A star of six arms round each bright spot, every colour reaching a little further than the last.
++float3 Star(float2 uv) {
++    const float3 Reach = float3(1.0f, 0.86f, 0.74f);
++    float3 sum = 0.0f;
++    for (int arm = 0; arm < 3; arm++) {
++        const float angle = 0.35f + float(arm) * 1.0472f;
++        const float2 along = float2(cos(angle) / gConstants.aspect, sin(angle)) * 0.011f;
++        for (int i = -14; i <= 14; i++) {
++            const float3 fade = exp(-abs(float(i)) / (5.0f * Reach));
++            sum += SampleInput(uv + along * float(i)) * fade;
++        }
++    }
++
++    return sum * 0.12f;
++}
++
++// Rays out of where the picture is brightest. With the bright parts scattered over it there's no one place for rays to
++// come from, and they fade out: both follow the picture smoothly, so nothing jumps.
++float3 Rays(float2 uv) {
++    float2 middle = 0.0f;
++    float spread = 0.0f, total = 0.0f;
++    for (int y = 0; y < 9; y++) {
++        for (int x = 0; x < 16; x++) {
++            const float2 at = (float2(x, y) + 0.5f) / float2(16.0f, 9.0f);
++            const float weight = dot(SampleInput(at), 0.3333f);
++            middle += at * weight;
++            spread += dot(at, at) * weight;
++            total += weight;
++        }
++    }
++
++    if (total < 0.05f) {
++        return 0.0f;
++    }
++
++    middle /= total;
++    spread = max(spread / total - dot(middle, middle), 0.0f);
++    const float together = exp(-spread * 14.0f) * saturate(total * 0.5f);
++    const int Steps = 36;
++    const float2 stride = (middle - uv) * 0.85f / float(Steps);
++    float3 sum = 0.0f;
++    float fade = 1.0f;
++    float2 at = uv;
++    for (int i = 0; i < Steps; i++) {
++        at += stride;
++        sum += SampleInput(at) * fade;
++        fade *= 0.955f;
++    }
++
++    return sum * together * 0.09f;
++}
++
 +float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
 +    float3 sum = 0.0f;
 +    if (gConstants.mode == 0) {
@@ -4441,6 +4567,18 @@ index 0000000..eab1252
 +        }
 +
 +        return float4(sum / 16.0f, 1.0f);
++    }
++
++    if (gConstants.mode == 3) {
++        if (gConstants.glare > 0.0f) {
++            sum += Star(uv) * gConstants.glare;
++        }
++
++        if (gConstants.rays > 0.0f) {
++            sum += Rays(uv) * gConstants.rays;
++        }
++
++        return float4(sum, 1.0f);
 +    }
 +
 +    const float2 direction = (gConstants.mode == 1) ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f);
@@ -4530,10 +4668,10 @@ index 0000000..1568b7b
 +}
 diff --git a/src/shaders/ConkerPostPS.hlsl b/src/shaders/ConkerPostPS.hlsl
 new file mode 100644
-index 0000000..a2aa6de
+index 0000000..9ad4f1f
 --- /dev/null
 +++ b/src/shaders/ConkerPostPS.hlsl
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,450 @@
 +//
 +// RT64
 +//
@@ -4545,7 +4683,8 @@ index 0000000..a2aa6de
 +[[vk::push_constant]] ConstantBuffer<ConkerPostCB> gConstants : register(b0);
 +Texture2D<float4> gInput : register(t1);
 +Texture2D<float4> gBloom : register(t2);
-+SamplerState gSampler : register(s3);
++Texture2D<float4> gGlare : register(t3);
++SamplerState gSampler : register(s4);
 +
 +static const float3 LumaWeights = float3(0.299f, 0.587f, 0.114f);
 +
@@ -4612,11 +4751,303 @@ index 0000000..a2aa6de
 +    return float3((which == 0) ? 1.0f : Dim, (which == 1) ? 1.0f : Dim, (which == 2) ? 1.0f : Dim);
 +}
 +
++// What lands on the screen's glass. Each is worked out here, with no texture: cells across the screen, each with a spot
++// of its own or none, by a seed that changes each time.
++
++// 0 to 1, for a cell (whole numbers). In integers (PCG, https://www.jcgt.org/published/0009/03/02/): the usual sine of
++// a large number comes out different from one pixel to the next where the compiler orders the sums otherwise, and the
++// cells' borders show.
++float Random(float2 cell, float seed) {
++    uint3 v = uint3(int3(round(float3(cell, seed * 64.0f)))) * 1664525u + 1013904223u;
++    v.x += v.y * v.z;
++    v.y += v.z * v.x;
++    v.z += v.x * v.y;
++    v ^= v >> 16u;
++    v.x += v.y * v.z;
++    return float(v.x >> 8u) / 16777216.0f;
++}
++
++// Smooth noise, 0 to 1.
++float Noise(float2 p) {
++    const float2 cell = floor(p);
++    const float2 f = frac(p);
++    const float2 s = f * f * (3.0f - 2.0f * f);
++    return lerp(lerp(Random(cell, 0.0f), Random(cell + float2(1.0f, 0.0f), 0.0f), s.x),
++        lerp(Random(cell + float2(0.0f, 1.0f), 0.0f), Random(cell + float2(1.0f, 1.0f), 0.0f), s.x), s.y);
++}
++
++// 0 over the middle of the picture, where the game is played, 1 at its edges.
++float TowardEdge(float2 uv) {
++    const float2 middle = (uv - 0.5f) * 2.0f;
++    return smoothstep(0.62f, 1.18f, length(middle * middle * middle) + 0.35f * length(middle));
++}
++
++// Moves p about a little, so that nothing on the glass has a drawn circle's edge.
++float2 Ragged(float2 p, float amount) {
++    const float2 wide = float2(Noise(p * 9.0f), Noise(p * 9.0f + 31.7f)) - 0.5f;
++    const float2 fine = float2(Noise(p * 34.0f + 11.3f), Noise(p * 34.0f + 71.9f)) - 0.5f;
++    return p + (wide * 0.085f + fine * 0.030f) * amount;
++}
++
++// Something that landed on the screen, as it's handed over (shared/rt64_conker_post.h).
++struct Landed {
++    float seed;
++    float amount;
++    float age;
++};
++
++Landed Unpack(uint packed) {
++    Landed landed;
++    landed.seed = float(packed >> 24);
++    landed.amount = float((packed >> 16) & 0xFF) / 255.0f;
++    landed.age = float(packed & 0xFFFF) / 2048.0f;
++    return landed;
++}
++
++// One wound's blood at p (the screen's height is 1; q is p with its edges made ragged). Every splash lands in its own
++// moment, spreads as it hits, runs together with what it meets, and dries from its edges in, the small ones first. The
++// bigger ones leave runs, which go down at their own pace and stop.
++float BloodOf(Landed wound, float2 p, float2 q0, float aspect) {
++    const float2 screenMiddle = float2(aspect * 0.5f, 0.5f);
++    float field = 0.0f;
++    for (int layer = 0; layer < 3; layer++) {
++        const float cells = (layer == 0) ? 2.6f : ((layer == 1) ? 7.0f : 19.0f);
++        const float likely = (layer == 0) ? 0.50f : ((layer == 1) ? 0.30f : 0.22f);
++        const float2 q = q0 * cells;
++        const float2 cell = floor(q);
++        const float seed = wound.seed + float(layer) * 7.0f;
++        for (int y = -1; y <= 1; y++) {
++            for (int x = -1; x <= 1; x++) {
++                const float2 at = cell + float2(x, y);
++                const float2 centre = at + float2(Random(at, seed), Random(at, seed + 1.0f));
++                const float2 onScreen = float2(centre.x / cells / aspect, centre.y / cells);
++                if (Random(at, seed + 2.0f) > wound.amount * TowardEdge(onScreen) * likely) {
++                    continue;
++                }
++
++                const float size = Random(at, seed + 3.0f);
++                const float since = wound.age - 0.16f * Random(at, seed + 5.0f) - 0.05f * float(layer);
++                const float life = ((layer == 0) ? 3.6f : ((layer == 1) ? 2.4f : 1.5f)) + 2.6f * size;
++                const float there = smoothstep(0.0f, 0.10f, since) * saturate((life - since) / 1.6f);
++                if (there <= 0.0f) {
++                    continue;
++                }
++
++                // Longer the way it was thrown, and creeping down a little while it's wet.
++                const float radius = (0.22f + 0.62f * size * size) * sqrt(there) * (1.0f + 0.10f * saturate(since));
++                const float2 outward = normalize(centre / cells - screenMiddle + 0.001f);
++                float2 away = q - centre;
++                away.y -= 0.05f * (1.0f - exp(-max(since, 0.0f))) * cells * 0.4f * size;
++                const float along = dot(away, outward);
++                away -= outward * along * (1.0f - 1.0f / (1.2f + 1.3f * Random(at, seed + 4.0f)));
++                const float part = saturate(1.0f - dot(away, away) / max(radius * radius, 0.0001f));
++                field += part * part;
++            }
++        }
++    }
++
++    float runs = 0.0f;
++    const float Columns = 13.0f;
++    const float column = floor(p.x * Columns);
++    for (int c = -1; c <= 1; c++) {
++        const float2 at = float2(column + float(c), 1.0f);
++        const float seed = wound.seed + 40.0f;
++        const float x = (at.x + 0.2f + 0.6f * Random(at, seed)) / Columns;
++        const float top = Random(at, seed + 1.0f) * 0.55f - 0.08f;
++        const float since = wound.age - 0.15f - 0.9f * Random(at, seed + 4.0f);
++        if ((since <= 0.0f) || (Random(at, seed + 2.0f) > wound.amount * TowardEdge(float2(x / aspect, top)) * 0.62f)) {
++            continue;
++        }
++
++        // Fast at first, then slower as it thins; it dries from the top down.
++        const float length0 = 0.08f + 0.30f * Random(at, seed + 3.0f);
++        const float reach = length0 * (1.0f - exp(-since * (0.5f + 0.9f * Random(at, seed + 5.0f))));
++        const float dried = length0 * saturate((since - 2.6f) / 2.2f);
++        const float down = p.y - top;
++        const float wander = (Noise(float2(p.y * 13.0f, at.x * 5.0f + wound.seed)) - 0.5f) * 0.018f;
++        const float width = lerp(0.0075f, 0.0035f, saturate(down / max(reach, 0.001f))) * (0.7f + 0.6f * Noise(float2(p.y * 40.0f, at.x)));
++        const float body = smoothstep(width, width * 0.35f, abs(p.x - x - wander)) * smoothstep(dried - 0.005f, dried + 0.02f, down) * step(down, reach);
++        const float bead = smoothstep(0.0085f, 0.004f, length(float2(p.x - x - wander, (down - reach) * 0.7f))) * saturate((4.8f - since) * 2.0f);
++        runs = max(runs, max(body * 0.8f, bead));
++    }
++
++    return max(smoothstep(0.16f, 0.62f, field), runs);
++}
++
++float BloodAt(float2 p, float aspect) {
++    const float2 q = Ragged(p, 1.0f);
++    float thickness = 0.0f;
++    for (int i = 0; i < 4; i++) {
++        if (gConstants.blood[i] != 0) {
++            thickness = max(thickness, BloodOf(Unpack(gConstants.blood[i]), p, q, aspect));
++        }
++    }
++
++    return thickness;
++}
++
++// A drop standing at `centre`, `size` across (in cells), seen at q.
++float DropAt(float2 q, float2 centre, float size, float2 cells, float seed, bool runs) {
++    float2 away = (q - centre) / cells * cells.x;
++    away += (float2(Noise(away * 1.1f / max(size, 0.02f) + centre * 3.0f), Noise(away * 1.1f / max(size, 0.02f) + centre * 5.0f + 17.0f)) - 0.5f) * size * 0.30f;
++    float drop = saturate(1.0f - length(away * float2(1.0f, runs ? 0.75f : 0.92f)) / max(size, 0.001f));
++    if (runs) {
++        // What it leaves above it, thinning.
++        const float trail = saturate(1.0f - abs(away.x) / (size * 0.40f + 0.001f)) * step(away.y, 0.0f) * saturate(1.0f + away.y / 1.5f);
++        drop = max(drop, trail * 0.30f);
++    }
++
++    return drop * (2.0f - drop) * (0.25f + size);
++}
++
++// How high the water stands on the glass at p. Coming up out of the water a sheet of it goes down the screen, and as it
++// leaves each place drops stay there, drying one by one; in the rain new ones keep landing, each with a life of its own.
++// Some run. Fewer over the middle.
++float WaterAt(float2 p, float aspect) {
++    const float2 onScreen = float2(p.x / aspect, p.y);
++    const float share = lerp(0.35f, 1.0f, TowardEdge(onScreen));
++    const Landed sheet = Unpack(gConstants.surfaced);
++    float height = 0.0f;
++    if (sheet.amount > 0.0f) {
++        // Its lower edge in tongues, its upper one after it.
++        const float tongue = (Noise(float2(p.x * 5.0f, sheet.seed)) * 0.7f + Noise(float2(p.x * 17.0f, sheet.seed + 9.0f)) * 0.3f);
++        const float front = sheet.age * 1.9f - 0.15f - 0.45f * tongue;
++        const float back = (sheet.age - 0.30f) * 1.15f - 0.30f * Noise(float2(p.x * 8.0f, sheet.seed + 4.0f));
++        const float inside = smoothstep(front, front - 0.05f, p.y) * smoothstep(back - 0.10f, back + 0.12f, p.y);
++        if (inside > 0.0f) {
++            const float streaks = Noise(float2(p.x * 15.0f + Noise(p * 5.0f) * 1.8f, p.y * 1.8f - sheet.age * 3.5f)) * 0.7f +
++                Noise(float2(p.x * 38.0f + Noise(p * 9.0f), p.y * 3.5f - sheet.age * 6.0f)) * 0.3f;
++            const float lip = smoothstep(front - 0.07f, front - 0.02f, p.y);
++            height = inside * (streaks * 0.30f + lip * 0.14f) * sheet.amount;
++        }
++    }
++
++    for (int layer = 0; layer < 3; layer++) {
++        const bool runs = (layer == 0);
++        const float2 cells = runs ? float2(8.0f, 1.7f) : ((layer == 1) ? 6.5f : 17.0f);
++        const float likely = runs ? 0.45f : ((layer == 1) ? 0.48f : 0.42f);
++        const float column = floor(p.x * cells.x);
++        for (int source = 0; source < 2; source++) {
++            const float amount = (source == 0) ? sheet.amount : gConstants.rain;
++            if (amount <= 0.0f) {
++                continue;
++            }
++
++            const float clock = (source == 0) ? sheet.age : gConstants.time;
++            const float seed = ((source == 0) ? sheet.seed : 3.0f) + float(layer) * 5.0f + float(source) * 50.0f;
++            float2 q = p * cells;
++            if (runs) {
++                // Each column at its own pace, in fits and starts; after the sheet they slow as the water runs out.
++                const float pace = Random(float2(column, 3.0f), seed);
++                const float gone = (source == 0) ? 2.2f * (1.0f - exp(-clock * 0.45f)) : clock;
++                q.y += pace * 9.0f - gone * (0.25f + 0.45f * pace) - 0.22f * sin(gone * (1.3f + pace) + pace * 20.0f);
++                q.x += (Noise(float2(p.y * 9.0f, column)) - 0.5f) * 0.22f;
++            }
++
++            const float2 cell = floor(q);
++            const float chance = Random(cell, seed + 4.0f);
++            float there, turn = 0.0f;
++            if (source == 0) {
++                const float start = 0.35f + 0.80f * p.y + 0.15f * chance;
++                const float life = (runs ? 2.0f : 1.4f) + 6.0f * chance * chance;
++                there = smoothstep(start, start + 0.12f, clock) * saturate((start + life - clock) / (life * 0.6f));
++            }
++            else {
++                const float life = 1.8f + 3.5f * chance;
++                const float phase = clock / life + Random(cell, seed + 6.0f);
++                turn = floor(phase);
++                const float into = frac(phase) * life;
++                there = smoothstep(0.0f, 0.07f, into) * saturate((life - into) / (life * 0.5f));
++            }
++
++            if ((there <= 0.0f) || (Random(cell, seed + turn * 1.37f) > amount * share * likely)) {
++                continue;
++            }
++
++            const float big = Random(cell, seed + 3.0f + turn * 1.11f);
++            const float size = (runs ? 0.15f + 0.10f * big : 0.08f + 0.26f * big * big) * sqrt(there);
++            const float2 centre = cell + 0.34f + 0.32f * float2(Random(cell, seed + 1.0f + turn * 0.71f), Random(cell, seed + 2.0f + turn * 0.53f));
++            height = max(height, DropAt(q, centre, size, cells, seed, runs));
++        }
++    }
++
++    return height;
++}
++
++// One blast's dirt at p: clods and grit that arrive in a burst, slide a little and come off one by one, and a cloud of
++// dust that rolls outward as it thins.
++float DirtOf(Landed blast, float2 p, float2 q0, float aspect, float2 uv) {
++    float cover = 0.0f;
++    for (int layer = 0; layer < 3; layer++) {
++        const float cells = (layer == 0) ? 5.0f : ((layer == 1) ? 15.0f : 42.0f);
++        const float seed = blast.seed + float(layer) * 11.0f;
++        float2 q = q0 * cells;
++        const float2 cell = floor(q);
++        const float chance = Random(cell, seed + 4.0f);
++        const float since = blast.age - 0.22f * Random(cell, seed + 6.0f);
++        const float life = 1.2f + 3.2f * chance;
++        const float there = smoothstep(0.0f, 0.05f, since) * saturate((life - since) / 0.5f);
++        const float2 centre0 = cell + 0.35f + 0.30f * float2(Random(cell, seed), Random(cell, seed + 1.0f));
++        const float2 onScreen = float2(centre0.x / cells / aspect, centre0.y / cells);
++        // More of it from below, where the ground is.
++        const float kept = blast.amount * (TowardEdge(onScreen) * lerp(0.45f, 1.0f, onScreen.y) + 0.06f);
++        if ((there > 0.0f) && (Random(cell, seed + 2.0f) < kept)) {
++            // It holds, then slips as it comes off.
++            const float slip = 0.28f * pow(saturate(since / life), 4.0f);
++            const float size = Random(cell, seed + 3.0f);
++            const float radius = (0.12f + 0.34f * size * size) * there;
++            const float2 away = (q - centre0 - float2(0.0f, slip)) * float2(1.0f, 0.7f + 0.6f * Random(cell, seed + 5.0f));
++            cover = max(cover, smoothstep(radius, radius * 0.6f, length(away)) * (0.45f + 0.5f * chance) * there);
++        }
++    }
++
++    const float2 roll = normalize(uv - 0.5f + 0.001f) * blast.age * 0.10f;
++    const float2 d = p - roll;
++    const float dust = Noise(d * 4.0f + blast.seed) * 0.55f + Noise(d * 11.0f + blast.age * 0.3f) * 0.30f + Noise(d * 37.0f) * 0.15f;
++    const float cloud = smoothstep(0.0f, 0.12f, blast.age) * exp(-blast.age * 0.9f);
++    return max(cover, smoothstep(0.22f, 0.75f, dust) * cloud * lerp(0.30f, 1.0f, TowardEdge(uv)) * blast.amount);
++}
++
++float DirtAt(float2 p, float aspect, float2 uv) {
++    const float2 q = Ragged(p, 0.55f);
++    float cover = 0.0f;
++    for (int i = 0; i < 2; i++) {
++        if (gConstants.dirt[i] != 0) {
++            cover = max(cover, DirtOf(Unpack(gConstants.dirt[i]), p, q, aspect, uv));
++        }
++    }
++
++    return cover;
++}
++
 +float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
 +    if (any(uv > 1.0f) || any(uv < 0.0f)) {
 +        return float4(0.0f, 0.0f, 0.0f, 1.0f);
 +    }
 +
++    const float aspect = gConstants.pictureSize.x / gConstants.pictureSize.y;
++    const float2 onGlass = float2(uv.x * aspect, uv.y);
++    const float2 screenUV = uv;
++
++    // Where the picture is seen from, through the water.
++    uv += gConstants.shake;
++    if (gConstants.underwater > 0.0f) {
++        uv += float2(sin(uv.y * 14.0f + gConstants.time * 1.9f) + 0.5f * sin(uv.y * 31.0f - gConstants.time * 2.7f),
++            0.7f * cos(uv.x * 12.0f + gConstants.time * 1.6f)) * 0.0032f * gConstants.underwater;
++    }
++
++    float water = 0.0f, waterLight = 0.0f;
++    if ((gConstants.surfaced != 0) || (gConstants.rain > 0.0f)) {
++        const float Step = 0.0022f;
++        water = WaterAt(onGlass, aspect);
++        const float2 slope = float2(WaterAt(onGlass + float2(Step, 0.0f), aspect), WaterAt(onGlass + float2(0.0f, Step), aspect)) - water;
++        // Its slope bends what's behind, as a lens does: steep edges no more than so much, or they'd show anything at all.
++        const float2 bend = slope / (Step * (4.0f + length(slope) / Step));
++        uv -= bend * float2(1.0f / aspect, 1.0f) * 0.055f;
++        waterLight = saturate(-(bend.x + bend.y) * 0.9f - 0.35f) * smoothstep(0.0f, 0.10f, water);
++    }
++
++    uv = saturate(uv);
 +    const float2 sampleUV = (gConstants.pixelScaling != 0) ? PixelScaled(uv) : uv;
 +    float3 color = SamplePicture(sampleUV);
 +    if (gConstants.sharpen > 0.0f) {
@@ -4635,6 +5066,11 @@ index 0000000..a2aa6de
 +        color = color + glow * (1.0f - saturate(color));
 +    }
 +
++    if (gConstants.glare > 0.0f) {
++        const float3 light = saturate(gGlare.SampleLevel(gSampler, uv, 0).rgb);
++        color = color + light * (1.0f - saturate(color));
++    }
++
 +    color = saturate(color);
 +    // Contrast as a curve through black, the middle and white, so that neither end is lost.
 +    const float3 curve = color * color * (3.0f - 2.0f * color);
@@ -4642,8 +5078,41 @@ index 0000000..a2aa6de
 +    color = lerp(dot(color, LumaWeights).xxx, color, 1.0f + gConstants.saturation);
 +    color *= 1.0f + float3(0.08f, 0.015f, -0.09f) * gConstants.warmth;
 +
++    if (gConstants.underwater > 0.0f) {
++        // Red goes first under water, and the light from above moves over everything.
++        const float light = Noise(onGlass * 7.0f + float2(gConstants.time * 0.5f, -gConstants.time * 0.35f)) *
++            Noise(onGlass * 9.0f - float2(gConstants.time * 0.4f, gConstants.time * 0.3f));
++        const float3 deep = color * float3(0.62f, 0.94f, 1.04f) + float3(0.0f, 0.025f, 0.045f) + light * float3(0.05f, 0.09f, 0.10f);
++        color = lerp(color, deep, gConstants.underwater);
++    }
++
++    color += waterLight * (0.10f + 0.45f * color);
++
++    if (gConstants.lowHealth > 0.0f) {
++        const float beat = 0.6f + 0.4f * pow(0.5f + 0.5f * sin(gConstants.time * 5.2f), 3.0f);
++        color = lerp(color, dot(color, LumaWeights).xxx, 0.55f * gConstants.lowHealth);
++        color = lerp(color, color * float3(0.75f, 0.12f, 0.10f) + float3(0.10f, 0.0f, 0.0f), TowardEdge(screenUV) * beat * 0.65f * gConstants.lowHealth);
++    }
++
++    if (any(gConstants.dirt != 0)) {
++        const float cover = DirtAt(onGlass, aspect, screenUV);
++        const float3 earth = lerp(float3(0.17f, 0.12f, 0.07f), float3(0.36f, 0.27f, 0.17f), Noise(onGlass * 40.0f));
++        color = lerp(color, earth, cover * 0.85f);
++    }
++
++    if (any(gConstants.blood != 0)) {
++        const float Step = 0.003f;
++        const float thickness = BloodAt(onGlass, aspect);
++        if (thickness > 0.0f) {
++            const float2 slope = float2(BloodAt(onGlass + float2(Step, 0.0f), aspect), BloodAt(onGlass + float2(0.0f, Step), aspect)) - thickness;
++            const float wet = pow(saturate(-(slope.x + slope.y) * 1.7f), 3.0f);
++            const float3 red = lerp(float3(0.42f, 0.012f, 0.008f), float3(0.17f, 0.0f, 0.0f), thickness) + color * float3(0.18f, 0.0f, 0.0f);
++            color = lerp(color, red + wet * float3(0.34f, 0.22f, 0.20f), smoothstep(0.0f, 0.5f, thickness) * 0.90f);
++        }
++    }
++
 +    if (gConstants.vignette > 0.0f) {
-+        const float2 middle = uv - 0.5f;
++        const float2 middle = screenUV - 0.5f;
 +        color *= 1.0f - smoothstep(0.35f, 1.0f, length(middle) * 1.414f) * gConstants.vignette;
 +    }
 +
@@ -4655,10 +5124,10 @@ index 0000000..a2aa6de
 +}
 diff --git a/src/shared/rt64_conker_post.h b/src/shared/rt64_conker_post.h
 new file mode 100644
-index 0000000..3fbd6c5
+index 0000000..6241403
 --- /dev/null
 +++ b/src/shared/rt64_conker_post.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,56 @@
 +//
 +// RT64
 +//
@@ -4677,7 +5146,12 @@ index 0000000..3fbd6c5
 +        float2 uvStep;      // Between the input's samples, in the picture's coordinates.
 +        float2 uvLimit;     // As far as the input may be sampled, in its own coordinates.
 +        uint mode;          // 0: the bright parts of the picture, made smaller. 1: blurred across. 2: blurred down.
++                            // 3: their star and their rays, from the bright parts.
 +        float threshold;
++        float glare;
++        float rays;
++        float aspect;       // The picture's width over its height.
++        float padding;
 +    };
 +
 +    struct ConkerPostCB {
@@ -4693,7 +5167,19 @@ index 0000000..3fbd6c5
 +        float vignette;
 +        float crt;
 +        uint pixelScaling;
-+        uint padding;
++        float glare;        // Whether there's a star or rays to add.
++        // What has landed on the screen, each time of its own: its seed (8 bits), how much of it (8) and how long ago
++        // (16, in 1/2048 of a second), from the highest. 0 for none. As integers they fit in what every device takes.
++        uint4 blood;
++        uint2 dirt;
++        uint surfaced;      // Coming up out of the water.
++        float rain;
++        float underwater;
++        float lowHealth;
++        float time;         // Seconds.
++        float padding0;
++        float2 shake;       // As shares of the picture.
++        float2 padding1;
 +    };
 +#ifdef HLSL_CPU
 +};

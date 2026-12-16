@@ -51,9 +51,11 @@ yourself instead, read on.
   lights (the bar's lantern, the N64 logo), drawn as on the N64.
 - **Conker's Detail** keeps Conker on his most detailed model, and **Show FPS**
   puts a frame rate counter in the corner.
-- A **Visuals** tab, all off at first: **Enhanced** (lights that glow, fuller and warmer
-  colours, sharper edges) and **Retro TV** (a television's lines), each effect with its own
-  strength. **F9** compares the picture with the original while playing.
+- A **Visuals** tab, all off at first: **Enhanced** (lights that glow, flare and
+  cast rays, fuller and warmer colours, sharper edges) and **Retro TV** (a television's lines),
+  each effect with its own strength. Enhanced also has what happens to Conker land on the
+  screen: blood that runs and dries, water streaming off as he comes up, drops in the rain,
+  dirt from explosions, and colours that fade with little health left (not in split screen). **F9** compares the picture with the original while playing.
 - Shadows ease toward the light they're cast from, instead of snapping about with
   flickering lights.
 - Achievements, the program's own, for reaching the game's scenes.

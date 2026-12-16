@@ -574,6 +574,16 @@ picture after (the menus, the host's overlays) isn't touched; the game's HUD, pa
 strength at 0, `VIRenderer::render` goes the way it did, with its own shaders. The host sets the
 strengths with `RT64::setPostEffectStrengths`.
 
+`ConkerBloomPS` also makes the lights' stars and rays, from the same small picture. What lands on the
+screen (blood, water, dirt) is drawn by `ConkerPostPS` with no textures: the host
+(`host/src/screen_effects.cpp`, `RT64::setPostMoment`) hands over each thing that landed as its seed, how
+much of it and how long ago, and the shader works out from those where every splash, drop and clod is by
+then, each with its own moment, course and end. They're packed into integers to keep the constants within
+the 128 bytes every Vulkan device takes. The rain's drops go by the game's own rain: its state machine
+(`func_15179008`, state at 0x800DD446) keeps up to 300 drops round the camera (how many, 0x800DD436), and
+the hook on `func_15179B14`, which puts the splashes on the ground each frame it rains, reads it.
+`CONKER_SCREEN_TEST=1` shows them all in turn, four seconds each.
+
 RecompFrontend (`recompfrontend.patch`): mouse buttons can be bound, with the
 keyboard's controls (and in single player with the controller's too, as both are
 read then). recompinput already had a mouse input type, but reading it

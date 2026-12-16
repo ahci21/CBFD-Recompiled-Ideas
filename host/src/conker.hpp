@@ -277,6 +277,8 @@ namespace conker {
         void add_options(recomp::config::Config& config);
         // The runtime's rumble callback: the game turning a port's Rumble Pak on or off.
         void set(int port, bool on);
+        // Whether the game has it on (any thread), whatever the controller or the settings.
+        bool wanted(int port);
         // Every VI: sends each port's rumble to its controller.
         void update();
     }
@@ -439,6 +441,17 @@ namespace conker {
     namespace aim_camera {
         // From the game thread: whether player 1's camera was over the shoulder in its last update.
         bool in_use();
+    }
+
+    // screen_effects.cpp: blood, water and dirt on the screen, and little health left, as player 1 plays.
+    namespace screen_effects {
+        // From the game thread, as the game starts a frame's display list.
+        void game_frame(uint8_t* rdram);
+        // On the main thread (visuals.cpp): hands what's on the screen to RT64, each by its strength, 0 to 1.
+        struct Strengths {
+            float blood = 0.0f, water = 0.0f, dirt = 0.0f, low_health = 0.0f;
+        };
+        void update(const Strengths& strengths);
     }
 
     // visuals.cpp: the Visuals tab, effects on the picture as it's shown.

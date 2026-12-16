@@ -99,6 +99,10 @@ void conker::rumble::add_options(recomp::config::Config& config) {
         styles, Style::Smooth);
 }
 
+bool conker::rumble::wanted(int port) {
+    return port >= 0 && port < max_ports && active[port];
+}
+
 void conker::rumble::set(int port, bool on) {
     if (port >= 0 && port < max_ports) {
         active[port] = on;
