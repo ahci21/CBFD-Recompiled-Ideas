@@ -114,6 +114,7 @@ add_executable(ConkerRecomp
     src/render_fixes.cpp
     src/more_bots.cpp
     src/look_aim.cpp
+    src/aim_camera.cpp
     src/mouse_camera.cpp
     src/sound_volumes.cpp
     src/cheat_codes.cpp

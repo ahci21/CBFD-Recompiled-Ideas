@@ -317,6 +317,14 @@ namespace conker {
         // Aiming: Modern Fire in a multiplayer arena, where Z fires: the left mouse button bound to B presses Z
         // instead (frontend.cpp).
         bool left_click_presses_z();
+        // Aiming Camera (aim_camera.cpp): whether it's over the shoulder, and then how far the eye is (times the
+        // game's distance), how much higher and how far to the right (units; negative to the left). Off in netplay and
+        // with recompinput's own multiplayer mode.
+        struct AimCamera {
+            bool on = false;
+            float distance = 1.0f, height = 0.0f, side = 0.0f;
+        };
+        AimCamera aim_camera();
         // Each frame, on the main thread (frontend.cpp): with `mouse_used` (a mouse button or the wheel in play since
         // the last frame), turns the mouse on (Mouse: Sensitivity 50) if it has never been on.
         void update_mouse_first_use(bool mouse_used);
@@ -415,6 +423,10 @@ namespace conker {
         // The same each frame of the look mode (conker_look_targets), with its state: only the
         // slingshot's and the throwing knives' show the reticle, not plain R-Look's.
         void look_frame(uint8_t* rdram, gpr camera, uint32_t state);
+        // Whether the look mode's state (the camera's +0x23E) aims a gun: those that turn Conker with the aim.
+        bool is_gun(uint32_t state);
+        // Whether the camera is player 1's and its view the whole screen (not split).
+        bool whole_screen(uint8_t* rdram, gpr camera);
         // From the launcher's init (frontend.cpp): recompui's UI exists now, so the reticle can be made.
         void on_ui_ready();
         // On the main thread (update_gfx): shows or hides the reticle.

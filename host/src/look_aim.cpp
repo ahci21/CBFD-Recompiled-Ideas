@@ -157,11 +157,16 @@ namespace {
         const std::string aim_swap_sticks = "aim_swap_sticks";
         const std::string aim_lock_on = "aim_lock_on";
         const std::string aim_modern = "aim_modern_fire";
+        const std::string aim_camera = "aim_camera";
+        const std::string aim_camera_distance = "aim_camera_distance";
+        const std::string aim_camera_height = "aim_camera_height";
+        const std::string aim_camera_side = "aim_camera_side";
     }
 
     enum class Response : uint32_t { Smooth, Direct };
     enum class Toggle : uint32_t { On, Off };
     enum class Invert : uint32_t { None, X, Y, Both };
+    enum class AimView : uint32_t { Original, Shoulder };
 
     // The settings are on the Camera and Mouse & Gyro tabs (conker_config.cpp), read from whichever
     // config has them. There are none with --headless, which makes no menus, though the game still
@@ -345,6 +350,10 @@ namespace {
         {Invert::Y, "InvertY", "Invert Y"},
         {Invert::Both, "InvertBoth", "Invert Both"},
     };
+    EnumOptions aim_views = {
+        {AimView::Original, "Original", "Original"},
+        {AimView::Shoulder, "Shoulder", "Over the Shoulder"},
+    };
     EnumOptions toggle = {
         {Toggle::On, "On", "On"},
         {Toggle::Off, "Off", "Off"},
@@ -405,7 +414,7 @@ void conker::look_aim::add_camera_options(recomp::config::Config& config) {
         "Inverts the stick in R-Look (hold R and look around) and in the second aiming mode (e.g. the sniper scope, the magnum, throwables), separately from the mouse and gyro. <recomp-color primary>Invert Y</recomp-color> is the default and matches the original game: pushing the stick up looks down.",
         invert, Invert::Y);
     config.add_enum_option(options::aim_reticle, "Aiming: Reticle",
-        "Shows a reticle in the middle of the screen while aiming the slingshot, the throwing knives or the magnum, "
+        "Shows a reticle in the middle of the screen while aiming a gun, the slingshot or the throwing knives, "
         "where what you aim at is: <recomp-color primary>Ring</recomp-color>, a green ring like Conker: Live & Reloaded's, "
         "a <recomp-color primary>Crosshair</recomp-color>, or a <recomp-color primary>Dot</recomp-color>. Not in plain "
         "R-Look, zoomed in (the sniper scope has its own crosshair) or in split screen. "
@@ -436,6 +445,25 @@ void conker::look_aim::add_camera_options(recomp::config::Config& config) {
         "multiplayer Z fires, so there the click presses Z instead. B's other keys stay B. "
         "<recomp-color primary>Off</recomp-color> leaves the click as it's bound.",
         toggle, Toggle::Off);
+    config.add_enum_option(options::aim_camera, "Aiming Camera",
+        "Where the camera is while aiming a gun. <recomp-color primary>Over the Shoulder</recomp-color> places it beside "
+        "Conker, as a modern third-person shooter does, by the three settings below. "
+        "<recomp-color primary>Original</recomp-color> leaves it right behind him. The sniper scope, the magnum, the "
+        "slingshot, the throwing knives, R-Look, split screen and netplay matches keep the original's.",
+        aim_views, AimView::Original);
+    config.add_number_option(options::aim_camera_distance, "Aiming Camera: Distance",
+        "How far the camera is from Conker, against the original's distance for each gun.",
+        50.0, 300.0, 5.0, 0, true, 150.0);
+    config.add_number_option(options::aim_camera_height, "Aiming Camera: Height",
+        "How much higher than the original's the camera is. 0 is the original's height.",
+        -20.0, 40.0, 1.0, 0, false, 8.0);
+    config.add_number_option(options::aim_camera_side, "Aiming Camera: Side",
+        "How far to the side the camera is: above 0 over Conker's right shoulder, below 0 over his left, 0 right behind "
+        "him. It comes in where there's a wall.",
+        -60.0, 60.0, 1.0, 0, false, 30.0);
+    for (const std::string& id : { options::aim_camera_distance, options::aim_camera_height, options::aim_camera_side }) {
+        config.add_option_hidden_dependency(id, options::aim_camera, AimView::Original);
+    }
 }
 
 // The Mouse & Gyro tab. The sensitivities are RecompFrontend's options (same ids, so saved values carry
@@ -757,7 +785,23 @@ void conker::look_aim::turn_on_modern_aiming() {
     if (recomp::config::Config* config = recompui::config::find_option_config(options::mouse_response)) {
         config->update_option_value(options::mouse_response, static_cast<uint32_t>(Response::Direct));
     }
+    if (recomp::config::Config* config = recompui::config::find_option_config(options::aim_camera)) {
+        config->update_option_value(options::aim_camera, static_cast<uint32_t>(AimView::Shoulder));
+    }
     turn_on_mouse_camera();
+}
+
+conker::look_aim::AimCamera conker::look_aim::aim_camera() {
+    AimCamera camera;
+    if (conker::netplay_profile::active() || option<AimView>(options::aim_camera) != AimView::Shoulder ||
+        !recompinput::players::is_single_player_mode()) {
+        return camera;
+    }
+    camera.on = true;
+    camera.distance = (float)number_option(options::aim_camera_distance, 150.0) / 100.0f;
+    camera.height = (float)number_option(options::aim_camera_height, 0.0);
+    camera.side = (float)number_option(options::aim_camera_side, 0.0);
+    return camera;
 }
 
 void conker::look_aim::turn_off_modern_aiming() {
@@ -767,6 +811,9 @@ void conker::look_aim::turn_off_modern_aiming() {
     set_toggle_option(options::aim_modern, false);
     set_toggle_option(options::aim_swap_sticks, false);
     set_toggle_option(options::aim_lock_on, true);
+    if (recomp::config::Config* config = recompui::config::find_option_config(options::aim_camera)) {
+        config->update_option_value(options::aim_camera, static_cast<uint32_t>(AimView::Original));
+    }
     if (recomp::config::Config* config = recompui::config::find_option_config(options::aim_reticle)) {
         config->update_option_value(options::aim_reticle, static_cast<uint32_t>(ReticleStyle::Off));
     }
@@ -860,7 +907,9 @@ namespace {
         if (!in_ram(own) || !in_ram(camera)) {
             return;
         }
-        const uint32_t held = (uint32_t)MEM_W(0, (gpr)(int32_t)0x800CC290) & 0x6010u;
+        // The buttons his camera goes by (D_800CC290 isn't kept in multiplayer).
+        const uint32_t buttons = (uint32_t)MEM_W(0x36C, (gpr)(int32_t)camera);
+        const uint32_t held = in_ram(buttons) ? MEM_HU(0, (gpr)(int32_t)buttons) & 0x6010u : 0;
         const uint32_t state = MEM_BU(0x4, conker), cam = MEM_BU(0x23E, (gpr)(int32_t)camera);
         static uint32_t last_held = 0, last_state = ~0u, last_cam = ~0u;
         static int32_t last_mode = no_aim;
@@ -878,6 +927,14 @@ namespace {
             (uint32_t)MEM_W(0, (gpr)(int32_t)0x800BE9F0), state, (uint32_t)MEM_HU(0x84, conker), cam, aim,
             (held & 0x4000) ? "B" : "-", (held & 0x2000) ? "Z" : "-", (held & 0x10) ? "R" : "-",
             (int)MEM_H(0x12, (gpr)(int32_t)own), (int)MEM_H(0x7A, conker), (int)MEM_BU(0x84, (gpr)(int32_t)own));
+        if (mode != no_aim) {
+            // The camera's distance, height and side, and the aim's line (aim_camera.cpp): its eye and direction.
+            const gpr view = (gpr)(int32_t)camera, line = (gpr)(int32_t)own;
+            std::printf("[aim]   camera distance %.1f height %.1f side %.1f; line from %.1f %.1f %.1f toward %.3f %.3f %.3f\n",
+                read_float(rdram, view, 0x784), read_float(rdram, view, 0x18C), read_float(rdram, view, 0x194),
+                read_float(rdram, line, 0x13C), read_float(rdram, line, 0x140), read_float(rdram, line, 0x144),
+                read_float(rdram, line, 0x130), read_float(rdram, line, 0x134), read_float(rdram, line, 0x138));
+        }
         std::fflush(stdout);
     }
 }

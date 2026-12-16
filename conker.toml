@@ -691,7 +691,14 @@ text = "{ extern void conker_mouse_camera_collide(uint8_t*, recomp_context*); co
 [[patches.hook]]
 func = "func_151284C4"
 before_vram = 0x151284C8
-text = "{ extern void conker_mouse_camera(uint8_t*, recomp_context*); conker_mouse_camera(rdram, ctx); }"
+text = "{ extern void conker_mouse_camera(uint8_t*, recomp_context*); conker_mouse_camera(rdram, ctx); extern void conker_aim_camera_side(uint8_t*, recomp_context*); conker_aim_camera_side(rdram, ctx); }"
+
+# Aiming Camera (host/src/aim_camera.cpp): over the shoulder while aiming a gun in the look mode. func_15120158 has
+# just had the camera's distance and height set for what's aimed (func_151216F8 returned, $s0 the camera).
+[[patches.hook]]
+func = "func_15120158"
+before_vram = 0x15120374
+text = "{ extern void conker_aim_camera_place(uint8_t*, recomp_context*); conker_aim_camera_place(rdram, ctx); }"
 
 # Aiming: Swap Sticks with the shotgun (host/src/look_aim.cpp, issue #84): after R alone's movement in Conker's
 # state 0x3B (func_15063E84 returned, $s0 Conker), R alone shows the laser sight as R and Z do.

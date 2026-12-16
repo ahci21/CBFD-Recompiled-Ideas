@@ -7,7 +7,9 @@
 // - the look mode (func_15120158), which R-Look uses too. Its state (saved at 0xA0($sp), what picks
 //   its paths) tells what he's doing: logged while playing, 0x0 is plain R-Look, 0x2 the slingshot
 //   (the B pad on the hill's bugs) and 0xA the throwing knives (the B pad at the top of the barn).
-//   The reticle is shown for those two (conker_look_targets tells this file, look_frame).
+//   The reticle is shown for those two (conker_look_targets tells this file, look_frame), and for the
+//   guns (is_gun: 0x3B the shotgun, 0x39 in multiplayer), in the middle: the game works their aim's
+//   line out from the view's eye and look-at point (func_1512C490).
 // - the second aiming mode (func_15126378: the sniper scope, the magnum), conker_aim_stick
 //   (aim_frame).
 // Both turn the camera itself, but the slingshot's shots and the knives leave Conker's hand below
@@ -242,14 +244,27 @@ namespace {
         const float fov = read_float(rdram, view, camera_fov);
         const float unzoomed = read_float(rdram, view, camera_unzoomed_fov);
         const bool zoomed = fov > 0.0f && unzoomed > 0.0f && fov < unzoomed - 0.5f;
-        // A full-screen camera's view is clipped to 2..290 across (widescreen.cpp): split-screen ones
-        // stop in the middle.
-        const bool full_screen = read_float(rdram, view, camera_left) <= 4.0f && read_float(rdram, view, camera_right) >= 286.0f &&
-            read_float(rdram, view, camera_top) <= 4.0f && read_float(rdram, view, camera_bottom) >= 210.0f;
-        last_aim_shown = !zoomed && full_screen;
+        last_aim_shown = !zoomed && conker::reticle::whole_screen(rdram, camera);
         last_aim_state = state;
         last_aim_ticks = clock::now().time_since_epoch().count();
     }
+}
+
+// The states func_15120158 works the yaw out of Conker's facing for.
+bool conker::reticle::is_gun(uint32_t state) {
+    return state == 0x9 || state == 0x15 || state == 0x26 || (state >= 0x37 && state <= 0x3B);
+}
+
+bool conker::reticle::whole_screen(uint8_t* rdram, gpr camera) {
+    const uint32_t index = MEM_BU(0x23D, camera);
+    if (index != 0) {
+        return false;
+    }
+    const gpr view = (gpr)(int32_t)((uint32_t)MEM_W(0, cameras_pointer) + index * camera_size);
+    // A full-screen camera's view is clipped to 2..290 across (widescreen.cpp): split-screen ones
+    // stop in the middle.
+    return read_float(rdram, view, camera_left) <= 4.0f && read_float(rdram, view, camera_right) >= 286.0f &&
+        read_float(rdram, view, camera_top) <= 4.0f && read_float(rdram, view, camera_bottom) >= 210.0f;
 }
 
 void conker::reticle::aim_frame(uint8_t* rdram, gpr camera) {
@@ -261,6 +276,9 @@ void conker::reticle::look_frame(uint8_t* rdram, gpr camera, uint32_t state) {
     constexpr uint32_t slingshot = 0x2, throwing_knives = 0xA;
     if (state == slingshot || state == throwing_knives) {
         aiming_frame(rdram, camera, state);
+    }
+    else if (is_gun(state)) {
+        aiming_frame(rdram, camera, no_state);
     }
 }
 
