@@ -264,6 +264,7 @@ namespace {
 #endif
         update_hotkeys();
         conker::reticle::update();
+        conker::visuals::update();
         std::string title;
         {
             std::lock_guard lock(title_mutex);
@@ -660,6 +661,7 @@ namespace {
             { GameInput::NEXT_STATE_SLOT, conker::save_states::next_slot, false },
             { GameInput::TOGGLE_TEXTURE_PACK, conker::texture_packs::toggle_originals, false },
             { GameInput::MELEE, conker::mp_melee::press, false },
+            { GameInput::COMPARE_VISUALS, conker::visuals::toggle_original, false },
         };
         const bool active = ultramodern::is_game_started() && !recompinput::game_input_disabled();
         for (Hotkey& hotkey : hotkeys) {

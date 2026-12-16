@@ -54,10 +54,10 @@ index eed283d..b12ca7d 100644
  
  #endif
 diff --git a/recompinput/include/recompinput/input_types.h b/recompinput/include/recompinput/input_types.h
-index f5ed6c0..875210c 100644
+index f5ed6c0..b42b4f3 100644
 --- a/recompinput/include/recompinput/input_types.h
 +++ b/recompinput/include/recompinput/input_types.h
-@@ -37,10 +37,20 @@ namespace recompinput {
+@@ -37,10 +37,21 @@ namespace recompinput {
          DEFINE_INPUT(TAB_LEFT_MENU, 0, "Tab Left (Menu)") \
          DEFINE_INPUT(TAB_RIGHT_MENU, 0, "Tab Right (Menu)")
  
@@ -68,7 +68,8 @@ index f5ed6c0..875210c 100644
 +        DEFINE_INPUT(LOAD_STATE, 0, "Load State") \
 +        DEFINE_INPUT(NEXT_STATE_SLOT, 0, "Next Save State Slot") \
 +        DEFINE_INPUT(TOGGLE_TEXTURE_PACK, 0, "Texture Pack On/Off") \
-+        DEFINE_INPUT(MELEE, 0, "Melee (Multiplayer)")
++        DEFINE_INPUT(MELEE, 0, "Melee (Multiplayer)") \
++        DEFINE_INPUT(COMPARE_VISUALS, 0, "Compare Visuals")
 +
      #define DEFINE_ALL_INPUTS() \
          DEFINE_N64_AXIS_INPUTS() \
@@ -79,7 +80,7 @@ index f5ed6c0..875210c 100644
  
      #define DEFINE_INPUT(name, value, readable) name,
      // - Enum containing every recomp input.
-@@ -79,6 +89,15 @@ namespace recompinput {
+@@ -79,6 +90,15 @@ namespace recompinput {
              return InputField{ InputType::Keyboard, static_cast<int32_t>(key) };
          }
  
@@ -95,7 +96,7 @@ index f5ed6c0..875210c 100644
          static InputField controller_digital(SDL_GameControllerButton button) {
              return InputField{ InputType::ControllerDigital, static_cast<int32_t>(button) };
          }
-@@ -127,6 +146,7 @@ namespace recompinput {
+@@ -127,6 +147,7 @@ namespace recompinput {
  
      bool get_game_input_clearable(GameInput input);
      bool get_game_input_is_menu(GameInput input);
@@ -220,7 +221,7 @@ index c76a1dc..7247bb9 100644
          queue_if_enabled(event);
          break;
 diff --git a/recompinput/src/input_mapping.cpp b/recompinput/src/input_mapping.cpp
-index bfcfef4..acb961a 100644
+index bfcfef4..c2662d8 100644
 --- a/recompinput/src/input_mapping.cpp
 +++ b/recompinput/src/input_mapping.cpp
 @@ -5,22 +5,22 @@ namespace recompinput {
@@ -260,7 +261,7 @@ index bfcfef4..acb961a 100644
          { GameInput::X_AXIS_NEG,     { InputField::keyboard(SDL_SCANCODE_A) } },
          { GameInput::X_AXIS_POS,     { InputField::keyboard(SDL_SCANCODE_D) } },
          { GameInput::Y_AXIS_POS,     { InputField::keyboard(SDL_SCANCODE_W) } },
-@@ -31,20 +31,29 @@ namespace recompinput {
+@@ -31,20 +31,30 @@ namespace recompinput {
          { GameInput::BACK_MENU,      { InputField::keyboard(SDL_SCANCODE_F15) } },
          { GameInput::APPLY_MENU,     { InputField::keyboard(SDL_SCANCODE_F) } },
          { GameInput::TAB_LEFT_MENU,  { InputField::keyboard(SDL_SCANCODE_F16) } },
@@ -271,7 +272,8 @@ index bfcfef4..acb961a 100644
 +        { GameInput::LOAD_STATE,          { InputField::keyboard(SDL_SCANCODE_F7) } },
 +        { GameInput::NEXT_STATE_SLOT,     { InputField::keyboard(SDL_SCANCODE_F6) } },
 +        { GameInput::TOGGLE_TEXTURE_PACK, { InputField::keyboard(SDL_SCANCODE_F8) } },
-+        { GameInput::MELEE,               { InputField::keyboard(SDL_SCANCODE_V) } }
++        { GameInput::MELEE,               { InputField::keyboard(SDL_SCANCODE_V) } },
++        { GameInput::COMPARE_VISUALS,     { InputField::keyboard(SDL_SCANCODE_F9) } }
      };
  
 +    // The defaults (issue #149): the buttons as their names say (A is A, B is B), the C buttons on the right stick (C-Up
@@ -297,7 +299,7 @@ index bfcfef4..acb961a 100644
          { GameInput::DPAD_LEFT,      { InputField::controller_digital(SDL_CONTROLLER_BUTTON_DPAD_LEFT) } },
          { GameInput::DPAD_RIGHT,     { InputField::controller_digital(SDL_CONTROLLER_BUTTON_DPAD_RIGHT) } },
          { GameInput::DPAD_UP,        { InputField::controller_digital(SDL_CONTROLLER_BUTTON_DPAD_UP) } },
-@@ -56,7 +65,7 @@ namespace recompinput {
+@@ -56,7 +66,7 @@ namespace recompinput {
  
          { GameInput::TOGGLE_MENU,    { InputField::controller_digital(SDL_CONTROLLER_BUTTON_BACK) } },
          { GameInput::ACCEPT_MENU,    { InputField::controller_digital(SDL_CONTROLLER_BUTTON_SOUTH) } },
@@ -306,7 +308,7 @@ index bfcfef4..acb961a 100644
          { GameInput::APPLY_MENU,     { InputField::controller_digital(SDL_CONTROLLER_BUTTON_NORTH), InputField::controller_digital(SDL_CONTROLLER_BUTTON_START) } },
          { GameInput::TAB_LEFT_MENU,  { InputField::controller_digital(SDL_CONTROLLER_BUTTON_LEFTSHOULDER) } },
          { GameInput::TAB_RIGHT_MENU, { InputField::controller_digital(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) } },
-@@ -96,4 +105,32 @@ namespace recompinput {
+@@ -96,4 +106,32 @@ namespace recompinput {
          }
          default_n64_mappings_keyboard[input] = fields;
      }
@@ -452,10 +454,10 @@ index 03ed871..aebc9c0 100644
 +    }
  }
 diff --git a/recompinput/src/input_types.cpp b/recompinput/src/input_types.cpp
-index c6786e6..19e422e 100644
+index c6786e6..c1b762c 100644
 --- a/recompinput/src/input_types.cpp
 +++ b/recompinput/src/input_types.cpp
-@@ -23,6 +23,11 @@ constexpr std::array<std::string, num_game_inputs> get_default_game_input_descri
+@@ -23,6 +23,12 @@ constexpr std::array<std::string, num_game_inputs> get_default_game_input_descri
      descriptions[static_cast<size_t>(GameInput::APPLY_MENU)] = "In the recomp interface, if changes are made to a configuration that requires applying your settings, this will apply the current changes.";
      descriptions[static_cast<size_t>(GameInput::TAB_LEFT_MENU)] = "In the recomp interface, switches the active tab to the one on the left of the current tab.";
      descriptions[static_cast<size_t>(GameInput::TAB_RIGHT_MENU)] = "In the recomp interface, switches the active tab to the one on the right of the current tab.";
@@ -464,10 +466,11 @@ index c6786e6..19e422e 100644
 +    descriptions[static_cast<size_t>(GameInput::NEXT_STATE_SLOT)] = "Picks the next of the nine save state slots.";
 +    descriptions[static_cast<size_t>(GameInput::TOGGLE_TEXTURE_PACK)] = "Switches between the texture pack and the game's own textures, to compare them.";
 +    descriptions[static_cast<size_t>(GameInput::MELEE)] = "In multiplayer, strikes with the character's own melee weapon, whatever's in hand (General: Multiplayer: Melee).";
++    descriptions[static_cast<size_t>(GameInput::COMPARE_VISUALS)] = "Shows the picture without the Visuals tab's effects, and with them again, to compare them.";
  #undef DEFINE_INPUT
      return descriptions;
  }
-@@ -81,6 +86,18 @@ bool get_game_input_is_menu(GameInput input) {
+@@ -81,6 +87,18 @@ bool get_game_input_is_menu(GameInput input) {
  #undef DEFINE_INPUT
  }
  
@@ -486,7 +489,7 @@ index c6786e6..19e422e 100644
  const std::string& get_game_input_enum_name(GameInput input) {
      return game_input_enum_names.at(static_cast<size_t>(input));
  }
-@@ -250,6 +267,33 @@ static std::string controller_axis_to_string(int axis) {
+@@ -250,6 +268,33 @@ static std::string controller_axis_to_string(int axis) {
      }
  }
  
@@ -520,7 +523,7 @@ index c6786e6..19e422e 100644
  std::string recompinput::InputField::to_string() const {
      switch (input_type) {
      case InputType::None:
-@@ -260,6 +304,8 @@ std::string recompinput::InputField::to_string() const {
+@@ -260,6 +305,8 @@ std::string recompinput::InputField::to_string() const {
          return controller_axis_to_string(input_id);
      case InputType::Keyboard:
          return keyboard_input_to_string((SDL_Scancode)input_id);

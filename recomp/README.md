@@ -565,6 +565,15 @@ on them for ever).
 ultramodern's renderer interface has it as `present_again` (RecompFrontend's
 RT64 context calls RT64's); the runtime queues one at a time.
 
+Effects on the finished picture (`render/rt64_conker_post.h`, the Visuals tab, `host/src/visuals.cpp`):
+a glow round what's bright, contrast, saturation, warmth, sharpness, darker corners and a television's
+lines. As a frame is presented (`PresentQueue::threadPresent`), `VIRenderer::prepareEffects` makes the
+glow in a picture 270 lines high (`ConkerBloomPS`: the bright parts, then blurred across and down), and
+`ConkerPostPS` shows the frame with all of them in place of `VideoInterfacePS`. What's drawn over the
+picture after (the menus, the host's overlays) isn't touched; the game's HUD, part of it, is. With every
+strength at 0, `VIRenderer::render` goes the way it did, with its own shaders. The host sets the
+strengths with `RT64::setPostEffectStrengths`.
+
 RecompFrontend (`recompfrontend.patch`): mouse buttons can be bound, with the
 keyboard's controls (and in single player with the controller's too, as both are
 read then). recompinput already had a mouse input type, but reading it

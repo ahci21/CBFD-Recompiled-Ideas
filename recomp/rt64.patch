@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 79dfc38..6467e67 100644
+index 79dfc38..aad27d6 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -327,6 +327,7 @@ set (SOURCES
@@ -18,7 +18,15 @@ index 79dfc38..6467e67 100644
      "${PROJECT_SOURCE_DIR}/src/hle/rt64_rigid_body.cpp"
      "${PROJECT_SOURCE_DIR}/src/hle/rt64_rsp.cpp"
      "${PROJECT_SOURCE_DIR}/src/hle/rt64_state.cpp"
-@@ -518,6 +520,7 @@ build_compute_shader(rt64 "src/shaders/FbWriteDepthCS.hlsl")
+@@ -389,6 +391,7 @@ set (SOURCES
+     "${PROJECT_SOURCE_DIR}/src/render/rt64_transform_processor.cpp"
+     "${PROJECT_SOURCE_DIR}/src/render/rt64_upscaler.cpp"
+     "${PROJECT_SOURCE_DIR}/src/render/rt64_vertex_processor.cpp"
++    "${PROJECT_SOURCE_DIR}/src/render/rt64_conker_post.cpp"
+     "${PROJECT_SOURCE_DIR}/src/render/rt64_vi_renderer.cpp"
+ 
+     "${PROJECT_SOURCE_DIR}/src/preset/rt64_preset.cpp"
+@@ -518,6 +521,7 @@ build_compute_shader(rt64 "src/shaders/FbWriteDepthCS.hlsl")
  build_compute_shader(rt64 "src/shaders/FbWriteDepthCS.hlsl" "src/shaders/FbWriteDepthCSMS.hlsl" "-D MULTISAMPLING")
  build_compute_shader(rt64 "src/shaders/GaussianFilterRGB3x3CS.hlsl")
  build_compute_shader(rt64 "src/shaders/BoxFilterCS.hlsl")
@@ -26,6 +34,15 @@ index 79dfc38..6467e67 100644
  build_compute_shader(rt64 "src/shaders/BicubicScalingCS.hlsl")
  build_compute_shader(rt64 "src/shaders/HistogramAverageCS.hlsl")
  build_compute_shader(rt64 "src/shaders/HistogramClearCS.hlsl")
+@@ -548,6 +552,8 @@ build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/Textu
+ build_pixel_shader(  rt64 "src/shaders/TextureResolvePS.hlsl" "src/shaders/TextureResolveSamples8XPS.hlsl" "-D SAMPLES_8X")
+ build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSRegular.hlsl")
+ build_pixel_shader(  rt64 "src/shaders/VideoInterfacePS.hlsl" "src/shaders/VideoInterfacePSPixel.hlsl" "-D PIXEL_ANTIALIASING")
++build_pixel_shader(  rt64 "src/shaders/ConkerBloomPS.hlsl")
++build_pixel_shader(  rt64 "src/shaders/ConkerPostPS.hlsl")
+ build_vertex_shader( rt64 "src/shaders/FullScreenVS.hlsl")
+ build_vertex_shader( rt64 "src/shaders/Im3DVS.hlsl")
+ build_pixel_shader(  rt64 "src/shaders/ComposePS.hlsl")
 diff --git a/include/rt64_extended_gbi.h b/include/rt64_extended_gbi.h
 index d387090..dd07e77 100644
 --- a/include/rt64_extended_gbi.h
@@ -1306,7 +1323,7 @@ index e1889e5..c5d5f40 100644
          uint64_t workloadId = 0;
      };
 diff --git a/src/hle/rt64_present_queue.cpp b/src/hle/rt64_present_queue.cpp
-index 7de5b69..0a41c76 100644
+index 7de5b69..402b032 100644
 --- a/src/hle/rt64_present_queue.cpp
 +++ b/src/hle/rt64_present_queue.cpp
 @@ -9,7 +9,16 @@
@@ -1336,7 +1353,20 @@ index 7de5b69..0a41c76 100644
                      framesToPresent = frameCounters.count;
                  }
                  else {
-@@ -402,6 +412,7 @@ namespace RT64 {
+@@ -341,6 +351,12 @@ namespace RT64 {
+                     }
+                 }
+                 
++                // Conker: the effects on the picture draw into targets of their own first (rt64_conker_post.h).
++                if (renderParams.texture != nullptr) {
++                    commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(renderParams.texture, RenderTextureLayout::SHADER_READ));
++                    viRenderer->prepareEffects(renderParams);
++                }
++
+                 commandList->setFramebuffer(swapChainFramebuffer);
+                 commandList->clearColor();
+ 
+@@ -402,6 +418,7 @@ namespace RT64 {
                  RenderCommandSemaphore *waitSemaphore = drawSemaphores[swapChainIndex].get();
                  presentTimestamp = Timer::current();
                  swapChainValid = ext.swapChain->present(swapChainIndex, &waitSemaphore, 1);
@@ -2915,6 +2945,222 @@ index 5a331aa..77773ca 100644
  
                      const bool resetTicks = !generateInterpolatedFrames || (originalRateForTicks != workload.viOriginalRate) || (displayRateForTicks != workloadConfig.targetRate) || !displayRateAboveOriginal;
                      if (resetTicks) {
+diff --git a/src/render/rt64_conker_post.cpp b/src/render/rt64_conker_post.cpp
+new file mode 100644
+index 0000000..1b54c0f
+--- /dev/null
++++ b/src/render/rt64_conker_post.cpp
+@@ -0,0 +1,104 @@
++//
++// RT64
++//
++
++#include "rt64_conker_post.h"
++
++#include <algorithm>
++#include <cmath>
++#include <mutex>
++
++#include "shared/rt64_conker_post.h"
++
++namespace RT64 {
++    static std::mutex postEffectsMutex;
++    static ConkerPostEffects currentPostEffects;
++
++    bool ConkerPostEffects::any() const {
++        return (bloom != 0.0f) || (contrast != 0.0f) || (saturation != 0.0f) || (warmth != 0.0f) || (sharpen != 0.0f) ||
++            (vignette != 0.0f) || (crt != 0.0f);
++    }
++
++    void setPostEffects(const ConkerPostEffects &effects) {
++        std::scoped_lock lock(postEffectsMutex);
++        currentPostEffects = effects;
++    }
++
++    void setPostEffectStrengths(float bloom, float contrast, float saturation, float warmth, float sharpen, float vignette, float crt) {
++        setPostEffects({ bloom, contrast, saturation, warmth, sharpen, vignette, crt });
++    }
++
++    ConkerPostEffects postEffects() {
++        std::scoped_lock lock(postEffectsMutex);
++        return currentPostEffects;
++    }
++
++    // The glow's height, whatever the picture's: it spreads as far across the picture at any resolution.
++    static constexpr uint32_t BloomHeight = 270;
++    static constexpr float BloomThreshold = 0.68f;
++
++    void ConkerPost::renderBloom(RenderDevice *device, RenderCommandList *commandList, const ShaderLibrary *shaderLibrary,
++        RenderTexture *texture, hlslpp::float2 videoResolution, hlslpp::float2 textureResolution)
++    {
++        const float videoWidth = videoResolution.x, videoHeight = videoResolution.y;
++        const float textureWidth = textureResolution.x, textureHeight = textureResolution.y;
++        const uint32_t height = BloomHeight;
++        const uint32_t width = std::clamp(uint32_t(std::lround(float(height) * videoWidth / std::max(videoHeight, 1.0f))), 16U, 2048U);
++        if ((targets[0].texture == nullptr) || (targetWidth != width) || (targetHeight != height)) {
++            for (BloomTarget &target : targets) {
++                target.framebuffer.reset();
++                target.texture = device->createTexture(RenderTextureDesc::ColorTarget(width, height, ShaderLibrary::ConkerBloomFormat));
++                const RenderTexture *attachment = target.texture.get();
++                target.framebuffer = device->createFramebuffer(RenderFramebufferDesc(&attachment, 1));
++            }
++
++            targetWidth = width;
++            targetHeight = height;
++        }
++
++        for (std::unique_ptr<ConkerBloomDescriptorSet> &set : bloomSets) {
++            if (set == nullptr) {
++                set = std::make_unique<ConkerBloomDescriptorSet>(shaderLibrary->samplerLibrary, device);
++            }
++        }
++
++        commandList->setPipeline(shaderLibrary->conkerBloom.pipeline.get());
++        commandList->setGraphicsPipelineLayout(shaderLibrary->conkerBloom.pipelineLayout.get());
++        commandList->setVertexBuffers(0, nullptr, 0, nullptr);
++
++        // The bright parts into the first, across into the second and down into the first again.
++        for (uint32_t mode = 0; mode < 3; mode++) {
++            BloomTarget &target = targets[mode & 1];
++            RenderTexture *input = (mode == 0) ? texture : targets[(mode & 1) ^ 1].texture.get();
++            if (mode > 0) {
++                commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(input, RenderTextureLayout::SHADER_READ));
++            }
++
++            commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(target.texture.get(), RenderTextureLayout::COLOR_WRITE));
++            commandList->setFramebuffer(target.framebuffer.get());
++            commandList->setViewports(RenderViewport(0.0f, 0.0f, float(width), float(height)));
++            commandList->setScissors(RenderRect(0, 0, int32_t(width), int32_t(height)));
++
++            interop::ConkerBloomCB constants;
++            constants.mode = mode;
++            constants.threshold = BloomThreshold;
++            if (mode == 0) {
++                constants.uvScale = { videoWidth / textureWidth, videoHeight / textureHeight };
++                constants.uvStep = { 0.25f / float(width), 0.25f / float(height) };
++                constants.uvLimit = { (videoWidth - 0.5f) / textureWidth, (videoHeight - 0.5f) / textureHeight };
++            }
++            else {
++                constants.uvScale = { 1.0f, 1.0f };
++                constants.uvStep = { 1.0f / float(width), 1.0f / float(height) };
++                constants.uvLimit = { 1.0f, 1.0f };
++            }
++
++            bloomSets[mode]->setTexture(bloomSets[mode]->gInput, input, RenderTextureLayout::SHADER_READ);
++            commandList->setGraphicsDescriptorSet(bloomSets[mode]->get(), 0);
++            commandList->setGraphicsPushConstants(0, &constants);
++            commandList->drawInstanced(3, 1, 0, 0);
++        }
++
++        commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(targets[0].texture.get(), RenderTextureLayout::SHADER_READ));
++    }
++};
+diff --git a/src/render/rt64_conker_post.h b/src/render/rt64_conker_post.h
+new file mode 100644
+index 0000000..2e02d91
+--- /dev/null
++++ b/src/render/rt64_conker_post.h
+@@ -0,0 +1,52 @@
++//
++// RT64
++//
++// Conker: effects on the finished picture as it's shown: a glow round what's bright, colour, sharpness, darker corners
++// and a television's lines. What's drawn over the picture (the menus, the host's own overlays) isn't touched; the
++// game's HUD, part of the picture, is. With none on, VIRenderer shows the picture as it always has.
++//
++
++#pragma once
++
++#include "common/rt64_plume.h"
++
++#include "rt64_descriptor_sets.h"
++#include "rt64_shader_library.h"
++
++namespace RT64 {
++    // Each from 0 (off) to 1, but saturation (-1 to 1, 0 as it is) and warmth (the same).
++    struct ConkerPostEffects {
++        float bloom = 0.0f;
++        float contrast = 0.0f;
++        float saturation = 0.0f;
++        float warmth = 0.0f;
++        float sharpen = 0.0f;
++        float vignette = 0.0f;
++        float crt = 0.0f;
++
++        bool any() const;
++    };
++
++    // Set by the game's host, from any thread, and read as each frame is shown.
++    void setPostEffects(const ConkerPostEffects &effects);
++    void setPostEffectStrengths(float bloom, float contrast, float saturation, float warmth, float sharpen, float vignette, float crt);
++    ConkerPostEffects postEffects();
++
++    struct ConkerPost {
++        // A small picture the glow is made in.
++        struct BloomTarget {
++            std::unique_ptr<RenderTexture> texture;
++            std::unique_ptr<RenderFramebuffer> framebuffer;
++        };
++
++        BloomTarget targets[2];
++        uint32_t targetWidth = 0;
++        uint32_t targetHeight = 0;
++        std::unique_ptr<ConkerBloomDescriptorSet> bloomSets[3];
++        std::unique_ptr<ConkerPostDescriptorSet> postSet;
++
++        // Makes the glow of the part of the texture that's shown (in pixels). The texture has to be readable by then.
++        void renderBloom(RenderDevice *device, RenderCommandList *commandList, const ShaderLibrary *shaderLibrary,
++            RenderTexture *texture, hlslpp::float2 videoResolution, hlslpp::float2 textureResolution);
++    };
++};
+diff --git a/src/render/rt64_descriptor_sets.h b/src/render/rt64_descriptor_sets.h
+index 69a82ac..543f205 100644
+--- a/src/render/rt64_descriptor_sets.h
++++ b/src/render/rt64_descriptor_sets.h
+@@ -659,6 +659,43 @@ namespace RT64 {
+         }
+     };
+ 
++    // Conker: the effects on the finished picture (rt64_conker_post.h).
++    struct ConkerBloomDescriptorSet : RenderDescriptorSetBase {
++        uint32_t gInput;
++        uint32_t gSampler;
++
++        ConkerBloomDescriptorSet(const SamplerLibrary &samplerLibrary, RenderDevice *device = nullptr) {
++            const RenderSampler *sampler = samplerLibrary.linear.clampClamp.get();
++            builder.begin();
++            gInput = builder.addTexture(1);
++            gSampler = builder.addImmutableSampler(2, &sampler);
++            builder.end();
++
++            if (device != nullptr) {
++                create(device);
++            }
++        }
++    };
++
++    struct ConkerPostDescriptorSet : RenderDescriptorSetBase {
++        uint32_t gInput;
++        uint32_t gBloom;
++        uint32_t gSampler;
++
++        ConkerPostDescriptorSet(const SamplerLibrary &samplerLibrary, RenderDevice *device = nullptr) {
++            const RenderSampler *sampler = samplerLibrary.linear.clampClamp.get();
++            builder.begin();
++            gInput = builder.addTexture(1);
++            gBloom = builder.addTexture(2);
++            gSampler = builder.addImmutableSampler(3, &sampler);
++            builder.end();
++
++            if (device != nullptr) {
++                create(device);
++            }
++        }
++    };
++
+     struct VideoInterfaceDescriptorSet : RenderDescriptorSetBase {
+         uint32_t gInput;
+         uint32_t gSampler;
 diff --git a/src/render/rt64_framebuffer_renderer.cpp b/src/render/rt64_framebuffer_renderer.cpp
 index 9fae0d4..ce26584 100644
 --- a/src/render/rt64_framebuffer_renderer.cpp
@@ -3626,34 +3872,48 @@ index 82d8a36..b474e68 100644
          void recordRasterResolve(RenderWorker *worker, const TextureCopyDescriptorSet *srcDescriptorSet, uint32_t x, uint32_t y, uint32_t width, uint32_t height, const ShaderLibrary *shaderLibrary);
          void markForResolve();
 diff --git a/src/render/rt64_shader_library.cpp b/src/render/rt64_shader_library.cpp
-index d1c5273..b4d8e15 100644
+index d1c5273..4fdc722 100644
 --- a/src/render/rt64_shader_library.cpp
 +++ b/src/render/rt64_shader_library.cpp
-@@ -19,6 +19,7 @@
+@@ -19,6 +19,9 @@
  #include "shaders/FbWriteDepthCSMS.hlsl.spirv.h"
  #include "shaders/GaussianFilterRGB3x3CS.hlsl.spirv.h"
  #include "shaders/BoxFilterCS.hlsl.spirv.h"
 +#include "shaders/ConkerBlurCS.hlsl.spirv.h"
++#include "shaders/ConkerBloomPS.hlsl.spirv.h"
++#include "shaders/ConkerPostPS.hlsl.spirv.h"
  #include "shaders/BicubicScalingCS.hlsl.spirv.h"
  #include "shaders/HistogramAverageCS.hlsl.spirv.h"
  #include "shaders/HistogramClearCS.hlsl.spirv.h"
-@@ -65,6 +66,7 @@
+@@ -65,6 +68,9 @@
  #   include "shaders/FbWriteDepthCSMS.hlsl.dxil.h"
  #   include "shaders/GaussianFilterRGB3x3CS.hlsl.dxil.h"
  #   include "shaders/BoxFilterCS.hlsl.dxil.h"
 +#   include "shaders/ConkerBlurCS.hlsl.dxil.h"
++#   include "shaders/ConkerBloomPS.hlsl.dxil.h"
++#   include "shaders/ConkerPostPS.hlsl.dxil.h"
  #   include "shaders/BicubicScalingCS.hlsl.dxil.h"
  #   include "shaders/HistogramAverageCS.hlsl.dxil.h"
  #   include "shaders/HistogramClearCS.hlsl.dxil.h"
-@@ -110,6 +112,7 @@
+@@ -110,6 +116,9 @@
  #   include "shaders/FbWriteDepthCSMS.hlsl.metal.h"
  #   include "shaders/GaussianFilterRGB3x3CS.hlsl.metal.h"
  #   include "shaders/BoxFilterCS.hlsl.metal.h"
 +#   include "shaders/ConkerBlurCS.hlsl.metal.h"
++#   include "shaders/ConkerBloomPS.hlsl.metal.h"
++#   include "shaders/ConkerPostPS.hlsl.metal.h"
  #   include "shaders/BicubicScalingCS.hlsl.metal.h"
  #   include "shaders/HistogramAverageCS.hlsl.metal.h"
  #   include "shaders/HistogramClearCS.hlsl.metal.h"
-@@ -282,6 +285,20 @@ namespace RT64 {
+@@ -148,6 +157,7 @@
+ #include "shared/rt64_fb_common.h"
+ #include "shared/rt64_fb_reinterpret.h"
+ #include "shared/rt64_texture_copy.h"
++#include "shared/rt64_conker_post.h"
+ #include "shared/rt64_video_interface.h"
+ 
+ #include "rt64_descriptor_sets.h"
+@@ -282,6 +292,20 @@ namespace RT64 {
              boxFilter.pipeline = device->createComputePipeline(pipelineDesc);
          }
  
@@ -3674,15 +3934,59 @@ index d1c5273..b4d8e15 100644
          // Raytracing compose.
          {
              RaytracingComposeDescriptorSet descriptorSet(samplerLibrary);
+@@ -619,6 +643,40 @@ namespace RT64 {
+             pipelineDesc.pipelineLayout = videoInterfacePixel.pipelineLayout.get();
+             videoInterfacePixel.pipeline = device->createGraphicsPipeline(pipelineDesc);
+         }
++
++        // Conker: the effects on the finished picture (rt64_conker_post.h).
++        {
++            std::unique_ptr<RenderShader> bloomShader = device->createShader(CREATE_SHADER_INPUTS(ConkerBloomPSBlobDXIL, ConkerBloomPSBlobSPIRV, ConkerBloomPSBlobMSL, "PSMain", shaderFormat));
++            std::unique_ptr<RenderShader> postShader = device->createShader(CREATE_SHADER_INPUTS(ConkerPostPSBlobDXIL, ConkerPostPSBlobSPIRV, ConkerPostPSBlobMSL, "PSMain", shaderFormat));
++
++            ConkerBloomDescriptorSet bloomDescriptorSet(samplerLibrary);
++            layoutBuilder.begin();
++            layoutBuilder.addPushConstant(0, 0, sizeof(interop::ConkerBloomCB), RenderShaderStageFlag::PIXEL);
++            layoutBuilder.addDescriptorSet(bloomDescriptorSet);
++            layoutBuilder.end();
++            conkerBloom.pipelineLayout = layoutBuilder.create(device);
++
++            ConkerPostDescriptorSet postDescriptorSet(samplerLibrary);
++            layoutBuilder.begin();
++            layoutBuilder.addPushConstant(0, 0, sizeof(interop::ConkerPostCB), RenderShaderStageFlag::PIXEL);
++            layoutBuilder.addDescriptorSet(postDescriptorSet);
++            layoutBuilder.end();
++            conkerPost.pipelineLayout = layoutBuilder.create(device);
++
++            RenderGraphicsPipelineDesc pipelineDesc;
++            pipelineDesc.vertexShader = fullScreenVertexShader.get();
++            pipelineDesc.pixelShader = bloomShader.get();
++            pipelineDesc.renderTargetFormat[0] = ConkerBloomFormat;
++            pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
++            pipelineDesc.renderTargetCount = 1;
++            pipelineDesc.pipelineLayout = conkerBloom.pipelineLayout.get();
++            conkerBloom.pipeline = device->createGraphicsPipeline(pipelineDesc);
++
++            pipelineDesc.pixelShader = postShader.get();
++            pipelineDesc.renderTargetFormat[0] = RenderFormat::B8G8R8A8_UNORM; // The swap chain's, as above.
++            pipelineDesc.pipelineLayout = conkerPost.pipelineLayout.get();
++            conkerPost.pipeline = device->createGraphicsPipeline(pipelineDesc);
++        }
+     }
+ 
+     void ShaderLibrary::setupMultisamplingShaders(RenderInterface *rhi, RenderDevice *device, const RenderMultisampling &multisampling) {
 diff --git a/src/render/rt64_shader_library.h b/src/render/rt64_shader_library.h
-index 641f3ec..28b37fb 100644
+index 641f3ec..82fd93e 100644
 --- a/src/render/rt64_shader_library.h
 +++ b/src/render/rt64_shader_library.h
-@@ -20,6 +20,7 @@ namespace RT64 {
+@@ -20,6 +20,10 @@ namespace RT64 {
          // All shaders.
          ShaderRecord bicubicScaling;
          ShaderRecord boxFilter;
 +        ShaderRecord conkerBlur; // Conker: the pause menu's blurred background (RenderTarget::conkerBlur)
++        ShaderRecord conkerBloom; // Conker: the effects on the finished picture (rt64_conker_post.h)
++        ShaderRecord conkerPost;
++        static constexpr RenderFormat ConkerBloomFormat = RenderFormat::R16G16B16A16_FLOAT;
          ShaderRecord compose;
          ShaderRecord debug;
          ShaderRecord fbChangesClear;
@@ -3906,10 +4210,10 @@ index 9131697..9c74131 100644
          void reloadReplacements(bool clearQueue, uint64_t exclusiveDbHash = 0);
          bool loadReplacementDirectory(const ReplacementDirectory &replacementDirectory);
 diff --git a/src/render/rt64_vi_renderer.cpp b/src/render/rt64_vi_renderer.cpp
-index b4ff4e9..cffd3a0 100644
+index b4ff4e9..858383c 100644
 --- a/src/render/rt64_vi_renderer.cpp
 +++ b/src/render/rt64_vi_renderer.cpp
-@@ -4,10 +4,62 @@
+@@ -4,10 +4,63 @@
  
  #include "rt64_vi_renderer.h"
  
@@ -3919,6 +4223,7 @@ index b4ff4e9..cffd3a0 100644
 +#include <mutex>
 +
 +#include "common/rt64_conker_view_focus.h"
++#include "shared/rt64_conker_post.h"
  #include "shared/rt64_hlsl.h"
  #include "shared/rt64_video_interface.h"
  
@@ -3972,7 +4277,70 @@ index b4ff4e9..cffd3a0 100644
      // VIRenderer
  
      VIRenderer::VIRenderer() { }
-@@ -108,6 +160,18 @@ namespace RT64 {
+@@ -41,7 +94,62 @@ namespace RT64 {
+         return windowCenter + relativeCoordinate * relativeScale;
+     }
+ 
++    void VIRenderer::prepareEffects(const RenderParams &p) {
++        conkerEffects = postEffects();
++        if (conkerEffects.bloom > 0.0f) {
++            conkerPost.renderBloom(p.device, p.commandList, p.shaderLibrary, p.texture,
++                computeHDSize(hlslpp::float2(p.vi->fbSize()), p.resolutionScale, p.downsamplingScale),
++                { float(p.textureWidth), float(p.textureHeight) });
++        }
++    }
++
++    void VIRenderer::renderWithEffects(const RenderParams &p) {
++        const ShaderRecord &shader = p.shaderLibrary->conkerPost;
++        if (conkerPost.postSet == nullptr) {
++            conkerPost.postSet = std::make_unique<ConkerPostDescriptorSet>(p.shaderLibrary->samplerLibrary, p.device);
++        }
++
++        // Without a glow its texture isn't sampled, but there has to be one.
++        const bool hasBloom = (conkerEffects.bloom > 0.0f);
++        ConkerPostDescriptorSet &set = *conkerPost.postSet;
++        set.setTexture(set.gInput, p.texture, RenderTextureLayout::SHADER_READ);
++        set.setTexture(set.gBloom, hasBloom ? conkerPost.targets[0].texture.get() : p.texture, RenderTextureLayout::SHADER_READ);
++
++        RenderViewport viewport;
++        RenderRect scissor;
++        getViewportAndScissor(p.swapChain, *p.vi, p.resolutionScale, p.downsamplingScale, p.removeBlackBorders, viewport, scissor);
++        p.commandList->setViewports(viewport);
++        p.commandList->setScissors(scissor);
++
++        interop::ConkerPostCB constants;
++        constants.videoResolution = computeHDSize(hlslpp::float2(p.vi->fbSize()), p.resolutionScale, p.downsamplingScale);
++        constants.textureResolution = { float(p.textureWidth), float(p.textureHeight) };
++        constants.pictureSize = { std::max(viewport.width, 1.0f), std::max(viewport.height, 1.0f) };
++        constants.gamma = p.vi->gamma();
++        constants.bloom = conkerEffects.bloom;
++        constants.contrast = conkerEffects.contrast;
++        constants.saturation = conkerEffects.saturation;
++        constants.warmth = conkerEffects.warmth;
++        constants.sharpen = conkerEffects.sharpen;
++        constants.vignette = conkerEffects.vignette;
++        constants.crt = conkerEffects.crt;
++        constants.pixelScaling = (p.filtering != UserConfiguration::Filtering::Linear) ? 1 : 0;
++        constants.padding = 0;
++
++        p.commandList->setPipeline(shader.pipeline.get());
++        p.commandList->setGraphicsPipelineLayout(shader.pipelineLayout.get());
++        p.commandList->setGraphicsDescriptorSet(set.get(), 0);
++        p.commandList->setGraphicsPushConstants(0, &constants);
++        p.commandList->setVertexBuffers(0, nullptr, 0, nullptr);
++        p.commandList->drawInstanced(3, 1, 0, 0);
++    }
++
+     void VIRenderer::render(const RenderParams &p) {
++        if (conkerEffects.any()) {
++            renderWithEffects(p);
++            return;
++        }
++
+         const ShaderRecord *shader = nullptr;
+         const RenderSampler *sampler = nullptr;
+         switch (p.filtering) {
+@@ -108,6 +216,18 @@ namespace RT64 {
          hlslpp::float4 viViewRect = vi.viewRectangle() * sdSize.xyxy;
          hlslpp::float4 viCropRect = vi.cropRectangle() * sdSize.xyxy;
  
@@ -3992,10 +4360,15 @@ index b4ff4e9..cffd3a0 100644
          hlslpp::float2 topLeftViewport = fromSDtoHD({ float(viViewRect.x), float(viViewRect.y) }, sdSize, hdSize);
          hlslpp::float2 bottomRightViewport = fromSDtoHD({ float(viViewRect.x + viViewRect.z), float(viViewRect.y + viViewRect.w) }, sdSize, hdSize);
 diff --git a/src/render/rt64_vi_renderer.h b/src/render/rt64_vi_renderer.h
-index 8a3782a..6fd46b1 100644
+index 8a3782a..246ccea 100644
 --- a/src/render/rt64_vi_renderer.h
 +++ b/src/render/rt64_vi_renderer.h
-@@ -11,6 +11,13 @@
+@@ -7,13 +7,23 @@
+ #include "common/rt64_user_configuration.h"
+ #include "hle/rt64_vi.h"
+ 
++#include "rt64_conker_post.h"
+ #include "rt64_descriptor_sets.h"
  #include "rt64_shader_library.h"
  
  namespace RT64 {
@@ -4009,6 +4382,78 @@ index 8a3782a..6fd46b1 100644
      struct VIRenderer {
          std::unique_ptr<VideoInterfaceDescriptorSet> descriptorSet;
          const RenderSampler *descriptorSetSampler = nullptr;
++        ConkerPost conkerPost; // Conker: the effects on the picture, and those this frame is shown with.
++        ConkerPostEffects conkerEffects;
+ 
+         struct RenderParams {
+             RenderDevice *device = nullptr;
+@@ -34,6 +44,9 @@ namespace RT64 {
+         VIRenderer();
+         ~VIRenderer();
+         void render(const RenderParams &p);
++        // Conker: what the effects need drawn before the window's framebuffer is set. The texture has to be readable.
++        void prepareEffects(const RenderParams &p);
++        void renderWithEffects(const RenderParams &p);
+         static void getViewportAndScissor(const RenderSwapChain *swapChain, const VI &vi, hlslpp::float2 resolutionScale, uint32_t downsamplingScale, bool removeBlackBorders, RenderViewport &viewport, RenderRect &scissor);
+     };
+ };
+\ No newline at end of file
+diff --git a/src/shaders/ConkerBloomPS.hlsl b/src/shaders/ConkerBloomPS.hlsl
+new file mode 100644
+index 0000000..eab1252
+--- /dev/null
++++ b/src/shaders/ConkerBloomPS.hlsl
+@@ -0,0 +1,50 @@
++//
++// RT64
++//
++// Conker: the glow of the picture's bright parts (render/rt64_conker_post.h): taken out of it into a small picture,
++// then blurred across and down.
++//
++
++#include "shared/rt64_conker_post.h"
++
++[[vk::push_constant]] ConstantBuffer<ConkerBloomCB> gConstants : register(b0);
++Texture2D<float4> gInput : register(t1);
++SamplerState gSampler : register(s2);
++
++float3 SampleInput(float2 uv) {
++    const float2 scaled = clamp(uv * gConstants.uvScale, 0.0f, gConstants.uvLimit);
++    return gInput.SampleLevel(gSampler, scaled, 0).rgb;
++}
++
++// Nothing below the threshold, easing in above it, by the strongest of the three colours: fire and lamps count as much
++// as white does.
++float3 BrightPart(float3 color) {
++    const float strongest = max(color.r, max(color.g, color.b));
++    const float share = saturate((strongest - gConstants.threshold) / max(1.0f - gConstants.threshold, 0.01f));
++    return color * share * share;
++}
++
++float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
++    float3 sum = 0.0f;
++    if (gConstants.mode == 0) {
++        // A grid over the pixel of the small picture, so that nothing small flickers as it moves.
++        for (int y = 0; y < 4; y++) {
++            for (int x = 0; x < 4; x++) {
++                sum += BrightPart(SampleInput(uv + (float2(x, y) - 1.5f) * gConstants.uvStep));
++            }
++        }
++
++        return float4(sum / 16.0f, 1.0f);
++    }
++
++    const float2 direction = (gConstants.mode == 1) ? float2(1.0f, 0.0f) : float2(0.0f, 1.0f);
++    const float Sigma = 6.0f;
++    float total = 0.0f;
++    for (int i = -14; i <= 14; i++) {
++        const float weight = exp(-float(i * i) / (2.0f * Sigma * Sigma));
++        sum += SampleInput(uv + direction * float(i) * gConstants.uvStep) * weight;
++        total += weight;
++    }
++
++    return float4(sum / total, 1.0f);
++}
 diff --git a/src/shaders/ConkerBlurCS.hlsl b/src/shaders/ConkerBlurCS.hlsl
 new file mode 100644
 index 0000000..1568b7b
@@ -4083,3 +4528,173 @@ index 0000000..1568b7b
 +        gOutput[coord] = lerp(top, bottom, t.y);
 +    }
 +}
+diff --git a/src/shaders/ConkerPostPS.hlsl b/src/shaders/ConkerPostPS.hlsl
+new file mode 100644
+index 0000000..a2aa6de
+--- /dev/null
++++ b/src/shaders/ConkerPostPS.hlsl
+@@ -0,0 +1,119 @@
++//
++// RT64
++//
++// Conker: shows the finished picture with the effects picked (render/rt64_conker_post.h), in place of VideoInterfacePS.
++//
++
++#include "shared/rt64_conker_post.h"
++
++[[vk::push_constant]] ConstantBuffer<ConkerPostCB> gConstants : register(b0);
++Texture2D<float4> gInput : register(t1);
++Texture2D<float4> gBloom : register(t2);
++SamplerState gSampler : register(s3);
++
++static const float3 LumaWeights = float3(0.299f, 0.587f, 0.114f);
++
++// The picture at uv (0 to 1 across what the VI shows), as VideoInterfacePS samples it.
++float3 SamplePicture(float2 uv) {
++    const float2 lowerRight = gConstants.videoResolution / gConstants.textureResolution;
++    const float2 halfPixel = float2(0.5f, 0.5f) / gConstants.textureResolution;
++    return gInput.SampleLevel(gSampler, clamp(uv * lowerRight, halfPixel, lowerRight - halfPixel), 0).rgb;
++}
++
++// The edges between pixels softened by as much as one of the window's, as VideoInterfacePS's PixelAntialiasing
++// (https://www.shadertoy.com/view/csX3RH).
++float2 PixelScaled(float2 uv) {
++    float2 texel = uv * gConstants.videoResolution;
++    const float2 seam = floor(texel + 0.5f);
++    texel = (texel - seam) / max(fwidth(texel), 1e-5f) + seam;
++    return clamp(texel, seam - 0.5f, seam + 0.5f) / gConstants.videoResolution;
++}
++
++// A little of the difference from the neighbours added back, within their range so that no edge gets a halo.
++float3 Sharpened(float2 uv, float3 color) {
++    const float2 pixel = 1.0f / gConstants.pictureSize;
++    const float3 up = SamplePicture(uv - float2(0.0f, pixel.y)), down = SamplePicture(uv + float2(0.0f, pixel.y));
++    const float3 left = SamplePicture(uv - float2(pixel.x, 0.0f)), right = SamplePicture(uv + float2(pixel.x, 0.0f));
++    const float3 lowest = min(color, min(min(up, down), min(left, right)));
++    const float3 highest = max(color, max(max(up, down), max(left, right)));
++    const float3 sharp = color + (color * 4.0f - up - down - left - right) * gConstants.sharpen * 0.5f;
++    return clamp(sharp, lowest, highest);
++}
++
++// A television's picture: 240 lines, each a beam that's wider where it's brighter, its colours run together a little
++// along the line.
++static const float CrtLines = 240.0f;
++
++float3 TelevisionPicture(float2 uv) {
++    const float line0 = uv.y * CrtLines;
++    const float acrossStep = 1.0f / (CrtLines * gConstants.pictureSize.x / gConstants.pictureSize.y) * 0.45f;
++    float3 sum = 0.0f;
++    for (int i = -1; i <= 1; i++) {
++        const float centre = floor(line0) + 0.5f + float(i);
++        float3 beam = 0.0f;
++        float total = 0.0f;
++        for (int x = -2; x <= 2; x++) {
++            const float weight = exp(-float(x * x) / 2.0f);
++            const float2 at = float2(uv.x + float(x) * acrossStep, centre / CrtLines);
++            beam += (SamplePicture(at - float2(0.0f, 0.25f / CrtLines)) + SamplePicture(at + float2(0.0f, 0.25f / CrtLines))) * 0.5f * weight;
++            total += weight;
++        }
++
++        beam /= total;
++        const float width = lerp(0.30f, 0.46f, dot(beam, LumaWeights));
++        const float away = line0 - centre;
++        sum += beam * exp(-(away * away) / (2.0f * width * width));
++    }
++
++    return sum;
++}
++
++// The stripes of red, green and blue on its glass, each a pixel of the window wide (more on a sharper screen).
++float3 TelevisionMask(float2 position) {
++    const float stripe = max(1.0f, floor(gConstants.pictureSize.y / 1080.0f));
++    const int which = int(floor(position.x / stripe)) % 3;
++    const float Dim = 0.72f;
++    return float3((which == 0) ? 1.0f : Dim, (which == 1) ? 1.0f : Dim, (which == 2) ? 1.0f : Dim);
++}
++
++float4 PSMain(in float4 pos : SV_Position, in float2 uv : TEXCOORD0) : SV_TARGET {
++    if (any(uv > 1.0f) || any(uv < 0.0f)) {
++        return float4(0.0f, 0.0f, 0.0f, 1.0f);
++    }
++
++    const float2 sampleUV = (gConstants.pixelScaling != 0) ? PixelScaled(uv) : uv;
++    float3 color = SamplePicture(sampleUV);
++    if (gConstants.sharpen > 0.0f) {
++        color = Sharpened(sampleUV, color);
++    }
++
++    // The lines need a few of the window's pixels each: in a small window they fade out rather than beat with them.
++    const float crt = gConstants.crt * saturate((gConstants.pictureSize.y / CrtLines - 2.0f) / 1.5f);
++    if (crt > 0.0f) {
++        const float3 television = TelevisionPicture(uv) * TelevisionMask(pos.xy) * 1.45f;
++        color = lerp(color, television, crt);
++    }
++
++    if (gConstants.bloom > 0.0f) {
++        const float3 glow = saturate(gBloom.SampleLevel(gSampler, uv, 0).rgb * gConstants.bloom);
++        color = color + glow * (1.0f - saturate(color));
++    }
++
++    color = saturate(color);
++    // Contrast as a curve through black, the middle and white, so that neither end is lost.
++    const float3 curve = color * color * (3.0f - 2.0f * color);
++    color = lerp(color, curve, gConstants.contrast);
++    color = lerp(dot(color, LumaWeights).xxx, color, 1.0f + gConstants.saturation);
++    color *= 1.0f + float3(0.08f, 0.015f, -0.09f) * gConstants.warmth;
++
++    if (gConstants.vignette > 0.0f) {
++        const float2 middle = uv - 0.5f;
++        color *= 1.0f - smoothstep(0.35f, 1.0f, length(middle) * 1.414f) * gConstants.vignette;
++    }
++
++    color = pow(saturate(color), gConstants.gamma);
++
++    // Half a step of noise, so that skies don't show bands.
++    const float noise = frac(52.9829189f * frac(dot(pos.xy, float2(0.06711056f, 0.00583715f)))) - 0.5f;
++    return float4(color + noise / 255.0f, 1.0f);
++}
+diff --git a/src/shared/rt64_conker_post.h b/src/shared/rt64_conker_post.h
+new file mode 100644
+index 0000000..3fbd6c5
+--- /dev/null
++++ b/src/shared/rt64_conker_post.h
+@@ -0,0 +1,39 @@
++//
++// RT64
++//
++// Conker: the constants of the effects on the finished picture (render/rt64_conker_post.h).
++//
++
++#pragma once
++
++#include "shared/rt64_hlsl.h"
++
++#ifdef HLSL_CPU
++namespace interop {
++#endif
++    struct ConkerBloomCB {
++        float2 uvScale;     // From the picture's coordinates to the input texture's.
++        float2 uvStep;      // Between the input's samples, in the picture's coordinates.
++        float2 uvLimit;     // As far as the input may be sampled, in its own coordinates.
++        uint mode;          // 0: the bright parts of the picture, made smaller. 1: blurred across. 2: blurred down.
++        float threshold;
++    };
++
++    struct ConkerPostCB {
++        float2 videoResolution;
++        float2 textureResolution;
++        float2 pictureSize; // In the window's pixels.
++        float gamma;
++        float bloom;
++        float contrast;
++        float saturation;
++        float warmth;
++        float sharpen;
++        float vignette;
++        float crt;
++        uint pixelScaling;
++        uint padding;
++    };
++#ifdef HLSL_CPU
++};
++#endif

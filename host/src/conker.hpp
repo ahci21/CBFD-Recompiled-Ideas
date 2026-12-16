@@ -441,6 +441,16 @@ namespace conker {
         bool in_use();
     }
 
+    // visuals.cpp: the Visuals tab, effects on the picture as it's shown.
+    namespace visuals {
+        // conker_config.cpp: the tab's options.
+        void add_options(recomp::config::Config& config);
+        // On the main thread (update_gfx): hands the strengths to RT64.
+        void update();
+        // The hotkey: the picture without the effects, or with them again.
+        void toggle_original();
+    }
+
     // reticle.cpp: Aiming: Reticle, a ring, crosshair or dot in the middle of the screen while aiming (issues #74, #124).
     namespace reticle {
         // Aiming: Reticle (Ring has the key and value the setting's On had) and Aiming: Reticle Size.

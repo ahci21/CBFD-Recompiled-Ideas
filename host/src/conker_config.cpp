@@ -282,6 +282,8 @@ void conker::init_config() {
     add_graphics_options(graphics_config);
     conker::texture_packs::add_options(graphics_config);
 
+    conker::visuals::add_options(recompui::config::create_config_tab("Visuals", "visuals", false));
+
     set_control_descriptions();
     add_control_presets();
     conker::look_aim::add_player_toggles();
