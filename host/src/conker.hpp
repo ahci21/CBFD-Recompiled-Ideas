@@ -420,6 +420,9 @@ namespace conker {
     namespace mp_tail_spin {
         // conker_config.cpp: the option, on the General tab.
         void add_options(recomp::config::Config& config);
+        // From the game thread, each frame in an arena (mp_chocolate.cpp): with CONKER_AIM_LOG, tells of each
+        // player's character as it changes.
+        void log_characters(uint8_t* rdram);
     }
 
     // aim_camera.cpp: Aiming Camera, over the shoulder while aiming a gun.
