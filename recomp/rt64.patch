@@ -4668,10 +4668,10 @@ index 0000000..1568b7b
 +}
 diff --git a/src/shaders/ConkerPostPS.hlsl b/src/shaders/ConkerPostPS.hlsl
 new file mode 100644
-index 0000000..702fc69
+index 0000000..af76d19
 --- /dev/null
 +++ b/src/shaders/ConkerPostPS.hlsl
-@@ -0,0 +1,576 @@
+@@ -0,0 +1,606 @@
 +//
 +// RT64
 +//
@@ -4816,8 +4816,21 @@ index 0000000..702fc69
 +    return landed;
 +}
 +
-+// The runs a wound leaves at p, which go down at their own pace and stop.
-+float RunsOf(Landed wound, float2 p, float aspect, float likely) {
++// How far from the middle of the picture a place is (the screen's height is 1): 0 where the game is aimed and watched, 1
++// from about halfway out.
++float OffMiddle(float2 p, float aspect) {
++    return smoothstep(0.12f, 0.55f, length(p - float2(aspect * 0.5f, 0.5f)));
++}
++
++// What someone else's blood does around where it hit the glass: 1 there, less further out, and never none.
++float AroundHit(float2 p, float2 hitAt) {
++    const float2 from = p - hitAt;
++    return 0.16f + 0.84f * exp(-dot(from, from) / 0.16f);
++}
++
++// The runs a wound leaves at p, which go down at their own pace and stop. They start toward the edges, or around hitAt
++// if it was thrown onto the glass there.
++float RunsOf(Landed wound, float2 p, float aspect, float likely, bool thrown, float2 hitAt) {
 +    float runs = 0.0f;
 +    const float Columns = 13.0f;
 +    const float column = floor(p.x * Columns);
@@ -4827,7 +4840,8 @@ index 0000000..702fc69
 +        const float x = (at.x + 0.2f + 0.6f * Random(at, seed)) / Columns;
 +        const float top = Random(at, seed + 1.0f) * 0.55f - 0.08f;
 +        const float since = wound.age - 0.15f - 0.9f * Random(at, seed + 4.0f);
-+        if ((since <= 0.0f) || (Random(at, seed + 2.0f) > wound.amount * TowardEdge(float2(x / aspect, top)) * likely)) {
++        const float share = thrown ? AroundHit(float2(x, top), hitAt) : TowardEdge(float2(x / aspect, top));
++        if ((since <= 0.0f) || (Random(at, seed + 2.0f) > wound.amount * share * likely)) {
 +            continue;
 +        }
 +
@@ -4888,11 +4902,11 @@ index 0000000..702fc69
 +        }
 +    }
 +
-+    return max(smoothstep(0.16f, 0.62f, field), RunsOf(wound, p, aspect, 0.62f));
++    return max(smoothstep(0.16f, 0.62f, field), RunsOf(wound, p, aspect, 0.62f, false, 0.0f));
 +}
 +
-+// What someone struck close by leaves at p, by its kind: drops thrown onto the glass, smaller and sooner gone than the
-+// player's own. No drop reaches more than half a cell from its middle, so four cells are all that can touch p. The
++// What someone struck close by leaves at p, by its kind: thrown right onto the glass, the middle included, where the
++// player's own keeps to the edges. So that the game can still be played, what's in the middle is the first to dry. No drop reaches more than half a cell from its middle, so four cells are all that can touch p. The
 +// Tediz' stuffing is in tufts: softer at the edges and uneven.
 +float ThrownOf(Landed hit, uint shape, bool stuffing, float2 p, float2 q0, float aspect) {
 +    const bool slash = (shape == BloodSlash), spray = (shape == BloodSpray);
@@ -4904,7 +4918,7 @@ index 0000000..702fc69
 +    const float2 seeded = float2(hit.seed, 5.0f);
 +    const float angle = lerp(0.30f, 0.95f, Random(seeded, 1.0f)) * ((Random(seeded, 2.0f) < 0.5f) ? -1.0f : 1.0f);
 +    const float2 way = float2(cos(angle), sin(angle));
-+    const float2 through = float2(aspect * lerp(0.35f, 0.65f, Random(seeded, 3.0f)), lerp(0.30f, 0.70f, Random(seeded, 4.0f)));
++    const float2 through = float2(aspect * 0.5f + lerp(-0.26f, 0.26f, Random(seeded, 3.0f)), lerp(0.32f, 0.62f, Random(seeded, 4.0f)));
 +    const float thickest = 0.08f + 0.12f * hit.amount;
 +    if (slash && (abs(dot(p - through, float2(-way.y, way.x))) > thickest * 2.5f + 0.15f)) {
 +        return 0.0f;
@@ -4922,18 +4936,21 @@ index 0000000..702fc69
 +            const float2 at = first + float2(i & 1, i >> 1);
 +            const float2 centre = at + float2(Random(at, seed), Random(at, seed + 1.0f));
 +            const float2 place = centre / cells;
-+            const float edge = TowardEdge(float2(place.x / aspect, place.y));
-+            float kept = edge, along = 0.0f;
++            float kept, along = 0.0f;
 +            if (slash) {
 +                // Strung along the line, the fine ones further off it.
 +                const float2 from = place - through;
 +                along = dot(from, way);
 +                const float off = dot(from, float2(-way.y, way.x)) / (thickest * (0.6f + 0.5f * float(layer)));
-+                kept = exp(-off * off) * lerp(0.32f, 1.0f, edge) * 2.0f;
++                kept = exp(-off * off) * 1.7f;
++            }
++            else if (spray) {
++                // All over, in patches.
++                kept = 0.15f + 0.95f * Noise(place * 3.5f + hit.seed * 1.7f);
 +            }
 +            else {
-+                // In patches, as it was thrown.
-+                kept *= 0.35f + 1.3f * Noise(place * 3.5f + hit.seed * 1.7f);
++                // Around where it hit, the finer the further.
++                kept = AroundHit(lerp(place, through, 0.12f * float(layer)), through) * (0.55f + 0.9f * Noise(place * 3.5f + hit.seed * 1.7f));
 +            }
 +
 +            if (Random(at, seed + 2.0f) > hit.amount * kept * likely) {
@@ -4943,14 +4960,14 @@ index 0000000..702fc69
 +            // A slash lands from one end of its line to the other.
 +            const float size = Random(at, seed + 3.0f);
 +            const float since = hit.age - 0.10f * Random(at, seed + 5.0f) - (slash ? 0.09f * saturate(0.5f + along / aspect) : 0.0f);
-+            const float life = (spray ? 0.6f : 1.3f) + (spray ? 1.2f : 2.3f) * size;
++            const float life = ((spray ? 0.6f : 1.6f) + (spray ? 1.2f : 2.2f) * size) * lerp(0.48f, 1.0f, OffMiddle(place, aspect));
 +            const float there = smoothstep(0.0f, 0.07f, since) * saturate((life - since) / (life * 0.5f));
 +            if (there <= 0.0f) {
 +                continue;
 +            }
 +
-+            // Stretched the way it was thrown: along the blade's line, or outward.
-+            const float2 thrown = slash ? way : normalize(place - float2(aspect * 0.5f, 0.5f) + 0.001f);
++            // Stretched the way it was thrown: along the blade's line, or away from where it hit.
++            const float2 thrown = slash ? way : normalize(place - through + 0.001f);
 +            const float stretch = (slash ? 1.7f : 1.0f) + 0.7f * Random(at, seed + 4.0f);
 +            const float radius = min((spray ? 0.12f : 0.17f) + (spray ? 0.30f : 0.36f) * size * size, 0.5f / stretch) * sqrt(there);
 +            float2 away = q - centre;
@@ -4958,6 +4975,18 @@ index 0000000..702fc69
 +            const float part = saturate(1.0f - dot(away, away) / max(radius * radius, 0.0001f));
 +            field += part * part;
 +        }
++    }
++
++    if (shape == BloodSplash) {
++        // Where it hit, the thick of it: a blot with fingers out to its sides, that thins from its edges in.
++        const float2 from = q0 - through;
++        const float round = length(from);
++        const float2 out0 = from / max(round, 0.001f);
++        const float fingers = 0.55f + 0.95f * pow(Noise(out0 * 3.4f + hit.seed * 2.3f), 2.0f) + 0.25f * Noise(out0 * 9.0f + hit.seed);
++        const float wet = smoothstep(0.0f, 0.08f, hit.age) * saturate((1.9f - hit.age) / 1.2f);
++        const float radius = (0.09f + 0.13f * hit.amount) * fingers * sqrt(wet);
++        const float part = saturate(1.0f - round * round / max(radius * radius, 0.0001f));
++        field += part * 0.9f;
 +    }
 +
 +    if (stuffing) {
@@ -4972,7 +5001,7 @@ index 0000000..702fc69
 +    // A few runs, sooner over than the player's own.
 +    hit.seed += 100.0f;
 +    hit.age *= 1.6f;
-+    return max(thickness, RunsOf(hit, p, aspect, 0.18f));
++    return max(thickness, RunsOf(hit, p, aspect, 0.30f, true, through));
 +}
 +
 +// How thick the blood is at p, and whether the thickest there is stuffing (1) or blood (0).
@@ -5233,7 +5262,8 @@ index 0000000..702fc69
 +                landed = lerp(float3(0.60f, 0.58f, 0.30f), float3(0.84f, 0.83f, 0.46f), thickness) * (1.0f - clamp((slope.x + slope.y) * 0.5f, -0.10f, 0.25f));
 +            }
 +
-+            color = lerp(color, landed, smoothstep(0.0f, 0.5f, thickness) * 0.90f);
++            // In the middle what's behind shows through a little.
++            color = lerp(color, landed, smoothstep(0.0f, 0.5f, thickness) * lerp(0.74f, 0.90f, OffMiddle(onGlass, aspect)));
 +        }
 +    }
 +
