@@ -235,7 +235,7 @@ namespace {
 namespace {
     // A frame aiming with camera (its state's + 0x23D is the camera's index): player 1's, full
     // screen and not zoomed in, shows the reticle.
-    void aiming_frame(uint8_t* rdram, gpr camera, uint32_t state) {
+    void aiming_frame(uint8_t* rdram, gpr camera, uint32_t state, bool can_zoom = true) {
         const uint32_t index = MEM_BU(0x23D, camera);
         if (index != 0) {
             return;
@@ -243,7 +243,8 @@ namespace {
         const gpr view = (gpr)(int32_t)((uint32_t)MEM_W(0, cameras_pointer) + index * camera_size);
         const float fov = read_float(rdram, view, camera_fov);
         const float unzoomed = read_float(rdram, view, camera_unzoomed_fov);
-        const bool zoomed = fov > 0.0f && unzoomed > 0.0f && fov < unzoomed - 0.5f;
+        // (The guns don't zoom: their narrower view is Aiming Camera: Field of View's.)
+        const bool zoomed = can_zoom && fov > 0.0f && unzoomed > 0.0f && fov < unzoomed - 0.5f;
         last_aim_shown = !zoomed && conker::reticle::whole_screen(rdram, camera);
         last_aim_state = state;
         last_aim_ticks = clock::now().time_since_epoch().count();
@@ -278,7 +279,7 @@ void conker::reticle::look_frame(uint8_t* rdram, gpr camera, uint32_t state) {
         aiming_frame(rdram, camera, state);
     }
     else if (is_gun(state)) {
-        aiming_frame(rdram, camera, no_state);
+        aiming_frame(rdram, camera, no_state, false);
     }
 }
 

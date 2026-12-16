@@ -9,7 +9,11 @@
 // weapons' code reads, so the line stays the middle of the view.
 //
 // So the distance and height are changed as func_151216F8 returns (conker_aim_camera_place), and the sideways shift is
-// set just before the view is built (conker_aim_camera_side).
+// set just before the view is built (conker_aim_camera_side). The look mode eases the shift itself too, before that,
+// toward the 0 it sets: left so, the two pulled against each other and it stayed at 12 of 30 (logged). So it's given
+// the last frame's shift as func_151216F8 returns.
+//
+// Its field of view is field_of_view.cpp's to set, as the normal camera's is (in_use).
 //
 // Walls: the game's camera collision (func_1512BB10) has run by then, on the eye without the shift. It's run again from
 // there toward the shifted eye, on the camera as it is, which is then put back (all of it: the collision keeps springs
@@ -39,10 +43,11 @@ namespace {
     // What func_1512C490 takes off the yaw for the shift's x (a sine) and z (a cosine).
     constexpr gpr side_x_turn = (gpr)(int32_t)0x800A36A8, side_z_turn = (gpr)(int32_t)0x800A36AC;
     // The share of the way back the room for the shift grows each frame.
-    constexpr float room_grow = 0.15f;
+    constexpr float room_grow = 0.3f;
 
     bool placed = false;    // this frame's look mode was given the camera
     bool shifted = false;   // the shift was set last frame
+    float shift = 0.0f;     // what +0x198 was set to
     float room = 0.0f;      // how much of the shift there's room for, in units
 
     float read_float(uint8_t* rdram, gpr base, int32_t offset) {
@@ -85,6 +90,14 @@ namespace {
 }
 #endif
 
+bool conker::aim_camera::in_use() {
+#if defined(CONKER_RT64)
+    return shifted;
+#else
+    return false;
+#endif
+}
+
 // func_15120158 at 0x15120374: func_151216F8 has just set the camera's distance and height; $s0 is the camera.
 extern "C" void conker_aim_camera_place(uint8_t* rdram, recomp_context* ctx) {
 #if defined(CONKER_RT64)
@@ -96,6 +109,9 @@ extern "C" void conker_aim_camera_place(uint8_t* rdram, recomp_context* ctx) {
     placed = true;
     write_float(rdram, camera, distance, read_float(rdram, camera, distance) * settings.distance);
     write_float(rdram, camera, rise_wanted, read_float(rdram, camera, rise_wanted) + settings.height);
+    if (shifted) {
+        write_float(rdram, camera, side_wanted, shift);
+    }
 #endif
 }
 
@@ -115,6 +131,7 @@ extern "C" void conker_aim_camera_side(uint8_t* rdram, recomp_context* ctx) {
             shifted = false;
         }
         room = 0.0f;
+        shift = 0.0f;
         return;
     }
     shifted = true;
@@ -125,7 +142,8 @@ extern "C" void conker_aim_camera_side(uint8_t* rdram, recomp_context* ctx) {
     const float fz = read_float(rdram, camera, look_at + 8) - read_float(rdram, camera, eye + 8);
     const float length = std::sqrt(fx * fx + fz * fz);
     if (wanted < 0.5f || length < 1.0f) {
-        write_float(rdram, camera, side_wanted, 0.0f);
+        shift = 0.0f;
+        write_float(rdram, camera, side_wanted, shift);
         return;
     }
     const float right_x = -fz / length, right_z = fx / length;
@@ -137,7 +155,8 @@ extern "C" void conker_aim_camera_side(uint8_t* rdram, recomp_context* ctx) {
     const float along = conker::game_trig::sin(yaw - read_float(rdram, side_x_turn, 0)) * right_x
         + conker::game_trig::cos(yaw - read_float(rdram, side_z_turn, 0)) * right_z;
     const float sign = (along < 0.0f ? -1.0f : 1.0f) * way;
-    write_float(rdram, camera, side_wanted, room * sign);
+    shift = room * sign;
+    write_float(rdram, camera, side_wanted, shift);
     // A wall closer than the shift eased to so far: brought in at once.
     if (std::fabs(read_float(rdram, camera, side)) > open) {
         write_float(rdram, camera, side, open * sign);

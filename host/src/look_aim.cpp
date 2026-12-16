@@ -158,9 +158,10 @@ namespace {
         const std::string aim_lock_on = "aim_lock_on";
         const std::string aim_modern = "aim_modern_fire";
         const std::string aim_camera = "aim_camera";
-        const std::string aim_camera_distance = "aim_camera_distance";
-        const std::string aim_camera_height = "aim_camera_height";
-        const std::string aim_camera_side = "aim_camera_side";
+        const std::string aim_camera_distance = "aim_shoulder_distance";
+        const std::string aim_camera_height = "aim_shoulder_height";
+        const std::string aim_camera_side = "aim_shoulder_side";
+        const std::string aim_camera_fov = "aim_shoulder_field_of_view";
     }
 
     enum class Response : uint32_t { Smooth, Direct };
@@ -447,21 +448,28 @@ void conker::look_aim::add_camera_options(recomp::config::Config& config) {
         toggle, Toggle::Off);
     config.add_enum_option(options::aim_camera, "Aiming Camera",
         "Where the camera is while aiming a gun. <recomp-color primary>Over the Shoulder</recomp-color> places it beside "
-        "Conker, as a modern third-person shooter does, by the three settings below. "
+        "Conker, as a modern third-person shooter does, by the settings below. "
         "<recomp-color primary>Original</recomp-color> leaves it right behind him. The sniper scope, the magnum, the "
         "slingshot, the throwing knives, R-Look, split screen and netplay matches keep the original's.",
         aim_views, AimView::Original);
     config.add_number_option(options::aim_camera_distance, "Aiming Camera: Distance",
         "How far the camera is from Conker, against the original's distance for each gun.",
-        50.0, 300.0, 5.0, 0, true, 150.0);
+        50.0, 400.0, 5.0, 0, true, 250.0);
     config.add_number_option(options::aim_camera_height, "Aiming Camera: Height",
-        "How much higher than the original's the camera is. 0 is the original's height.",
-        -20.0, 40.0, 1.0, 0, false, 8.0);
+        "How much higher than the original's the camera is, or lower below 0: lower shows more of Conker. 0 is the original's "
+        "height.",
+        -60.0, 40.0, 1.0, 0, false, -20.0);
     config.add_number_option(options::aim_camera_side, "Aiming Camera: Side",
         "How far to the side the camera is: above 0 over Conker's right shoulder, below 0 over his left, 0 right behind "
         "him. It comes in where there's a wall.",
-        -60.0, 60.0, 1.0, 0, false, 30.0);
-    for (const std::string& id : { options::aim_camera_distance, options::aim_camera_height, options::aim_camera_side }) {
+        -100.0, 100.0, 1.0, 0, false, 45.0);
+    config.add_number_option(options::aim_camera_fov, "Aiming Camera: Field of View",
+        "How wide the view is while aiming, as its vertical field of view. <recomp-color primary>50\xC2\xB0</recomp-color> is "
+        "the original game's; less zooms in, more shows more around Conker.",
+        30.0, 80.0, 1.0, 0, false, 50.0);
+    recompui::set_number_option_suffix(options::aim_camera_fov, "\xC2\xB0");
+    for (const std::string& id : { options::aim_camera_distance, options::aim_camera_height, options::aim_camera_side,
+        options::aim_camera_fov }) {
         config.add_option_hidden_dependency(id, options::aim_camera, AimView::Original);
     }
 }
@@ -771,6 +779,18 @@ void conker::look_aim::turn_on_mouse_camera() {
     }
 }
 
+namespace {
+    // The Camera and Mouse & Gyro tabs as they are, to their files: a tab only saves what's changed in it by hand, so
+    // what a preset sets was lost as the game closed.
+    void save_aiming() {
+        for (const std::string& id : { options::aim_modern, options::mouse_response }) {
+            if (recomp::config::Config* config = recompui::config::find_option_config(id)) {
+                config->save_config();
+            }
+        }
+    }
+}
+
 // The keyboard's Modern preset: a third-person shooter's aiming, from the settings there are for it.
 void conker::look_aim::turn_on_modern_aiming() {
     set_toggle_option(options::aim_modern, true);
@@ -789,6 +809,7 @@ void conker::look_aim::turn_on_modern_aiming() {
         config->update_option_value(options::aim_camera, static_cast<uint32_t>(AimView::Shoulder));
     }
     turn_on_mouse_camera();
+    save_aiming();
 }
 
 conker::look_aim::AimCamera conker::look_aim::aim_camera() {
@@ -798,9 +819,10 @@ conker::look_aim::AimCamera conker::look_aim::aim_camera() {
         return camera;
     }
     camera.on = true;
-    camera.distance = (float)number_option(options::aim_camera_distance, 150.0) / 100.0f;
+    camera.distance = (float)number_option(options::aim_camera_distance, 100.0) / 100.0f;
     camera.height = (float)number_option(options::aim_camera_height, 0.0);
     camera.side = (float)number_option(options::aim_camera_side, 0.0);
+    camera.field_of_view = (float)number_option(options::aim_camera_fov, 0.0);
     return camera;
 }
 
@@ -820,6 +842,7 @@ void conker::look_aim::turn_off_modern_aiming() {
     if (recomp::config::Config* config = recompui::config::find_option_config(options::mouse_response)) {
         config->update_option_value(options::mouse_response, static_cast<uint32_t>(Response::Smooth));
     }
+    save_aiming();
 }
 
 namespace {

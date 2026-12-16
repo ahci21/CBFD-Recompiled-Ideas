@@ -20,7 +20,8 @@
 //
 // Only player 1's camera (index 0) in the normal camera (where the C-buttons turn it: not
 // R-Look, aiming, cutscenes or other special cameras, so the scope's zoom and cutscenes' framing
-// are the game's). Changing between them eases the change over a few frames.
+// are the game's), and while aiming with Aiming Camera over the shoulder, which has a setting of its own
+// (aim_camera.cpp). Changing between them eases the change over a few frames.
 //
 // While the harness is used (netplay, recordings, replays), every player's camera is widened by that
 // player's own setting instead, sent with their input for each read (their Controls, netplay/motion.cpp):
@@ -100,7 +101,13 @@ extern "C" void conker_field_of_view(uint8_t* rdram, recomp_context* ctx) {
     const float base_y = read_float(rdram, camera, 0x70);
     const float setting = harness ? conker::motion::field_of_view(conker::motion::controls(index)) : setting_degrees();
     const bool normal = harness ? conker::mouse_camera::normal_camera_of(index) : conker::mouse_camera::normal_camera();
+    // Aiming Camera, over the shoulder (aim_camera.cpp): its own setting. Never on the harness.
+    const float aiming = (!harness && conker::aim_camera::in_use()) ? conker::look_aim::aim_camera().field_of_view : 0.0f;
     float target = 1.0f;
+    if (aiming > 0.0f && base_y > 0.0f && base_y < 180.0f) {
+        target = half_tan(aiming) / half_tan(base_y);
+    }
+    else
     if (normal && setting > 0.0f && base_y > 0.0f && base_y < 180.0f) {
         target = half_tan(setting) / half_tan(base_y);
     }

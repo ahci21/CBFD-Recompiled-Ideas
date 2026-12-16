@@ -693,6 +693,24 @@ func = "func_151284C4"
 before_vram = 0x151284C8
 text = "{ extern void conker_mouse_camera(uint8_t*, recomp_context*); conker_mouse_camera(rdram, ctx); extern void conker_aim_camera_side(uint8_t*, recomp_context*); conker_aim_camera_side(rdram, ctx); }"
 
+# Multiplayer: Health (host/src/mp_chocolate.cpp): the story's chocolate bar in the arenas. Its update, which
+# func_15019414 skips there; the flat one's count in multiplayer's HUD ($v0, $s7 the view); and its drawing, after that
+# HUD ($v0 the display list's end).
+[[patches.hook]]
+func = "func_15019414"
+before_vram = 0x1501943C
+text = "{ extern void conker_mp_chocolate_update(uint8_t*, recomp_context*); conker_mp_chocolate_update(rdram, ctx); }"
+
+[[patches.hook]]
+func = "func_150918EC"
+before_vram = 0x15092470
+text = "{ extern void conker_mp_chocolate_icon(uint8_t*, recomp_context*); conker_mp_chocolate_icon(rdram, ctx); }"
+
+[[patches.hook]]
+func = "func_1508FD38"
+before_vram = 0x1508FDBC
+text = "{ extern void conker_mp_chocolate_draw(uint8_t*, recomp_context*); conker_mp_chocolate_draw(rdram, ctx); }"
+
 # Aiming Camera (host/src/aim_camera.cpp): over the shoulder while aiming a gun in the look mode. func_15120158 has
 # just had the camera's distance and height set for what's aimed (func_151216F8 returned, $s0 the camera).
 [[patches.hook]]

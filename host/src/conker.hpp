@@ -323,6 +323,7 @@ namespace conker {
         struct AimCamera {
             bool on = false;
             float distance = 1.0f, height = 0.0f, side = 0.0f;
+            float field_of_view = 0.0f;     // vertical, degrees
         };
         AimCamera aim_camera();
         // Each frame, on the main thread (frontend.cpp): with `mouse_used` (a mouse button or the wheel in play since
@@ -407,6 +408,18 @@ namespace conker {
         // For save states (host_state.cpp): the game frames so far and when each shadow was last drawn.
         std::vector<uint32_t> drawn();
         void set_drawn(const std::vector<uint32_t>& words);
+    }
+
+    // mp_chocolate.cpp: Multiplayer: Health, the story's chocolate bar in multiplayer.
+    namespace mp_chocolate {
+        // conker_config.cpp: the option, on the General tab.
+        void add_options(recomp::config::Config& config);
+    }
+
+    // aim_camera.cpp: Aiming Camera, over the shoulder while aiming a gun.
+    namespace aim_camera {
+        // From the game thread: whether player 1's camera was over the shoulder in its last update.
+        bool in_use();
     }
 
     // reticle.cpp: Aiming: Reticle, a ring, crosshair or dot in the middle of the screen while aiming (issues #74, #124).
