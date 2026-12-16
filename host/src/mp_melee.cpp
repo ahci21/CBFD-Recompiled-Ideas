@@ -11,6 +11,12 @@
 // (conker_mp_melee_call) and given the strike's animation (conker_mp_melee_strike). As the animation ends (30 frames),
 // or the character dies, the weapon comes back, unless another was picked up meanwhile.
 //
+// What's struck with is a prop (func_15083568 puts one in a character's hands, by its number; func_150836CC takes it
+// away), put there by an event in the animation. In the arenas it was seen for a frame only, so it's put there each
+// frame from the strike's start to its end: the game leaves one that's there already alone (func_15030AF4). The frying
+// pan is 0x10, which the game itself keeps for animation 0x1DC alone; the others' are learnt from the animation's own
+// event the first time (conker_mp_melee_prop).
+//
 // Player 1's only (a hotkey isn't any one player's), on the ground, and not while aiming or busy. Not on the netplay
 // harness, where every machine has to do the same. With CONKER_AIM_LOG set, the log tells of each strike.
 
@@ -29,6 +35,9 @@
 
 #if defined(CONKER_RT64)
 #include "recompui/config.h"
+
+extern "C" void func_15083568(uint8_t* rdram, recomp_context* ctx);
+extern "C" void func_150836CC(uint8_t* rdram, recomp_context* ctx);
 
 namespace {
     const std::string melee_option = "mp_melee";
@@ -52,6 +61,44 @@ namespace {
     uint16_t striking = 0;          // the one under way
     int strike_frames = 0;
     uint8_t weapon_aside = 0, usual_aside = 0;
+
+    // Each strike's prop (0 while it isn't known).
+    struct Prop { uint16_t strike; uint32_t number; };
+    Prop props[] = { { bat, 0 }, { club, 0 }, { frying_pan, 0x10 } };
+    bool holding = false;   // our own call of the game's, not an event's
+
+    Prop* prop_of(uint16_t strike) {
+        for (Prop& prop : props) {
+            if (prop.strike == strike) {
+                return &prop;
+            }
+        }
+        return nullptr;
+    }
+
+    // Puts the strike's prop in the character's hands, or takes it away. With a context and a stack of its own, below the
+    // hooked function's. f_odd points into the context it's of.
+    void hold_prop(uint8_t* rdram, recomp_context* ctx, gpr character, bool hold) {
+        const Prop* prop = prop_of(striking);
+        if (prop == nullptr || prop->number == 0) {
+            return;
+        }
+        recomp_context call = *ctx;
+        call.f_odd = (uint32_t*)((uint8_t*)&call + ((uint8_t*)ctx->f_odd - (uint8_t*)ctx));
+        call.r29 = ADD32(ctx->r29, -0x80);
+        call.r4 = character;
+        call.r5 = prop->number;
+        call.r6 = (gpr)(int32_t)0x3F800000; // its size, 1
+        call.r7 = 0;
+        holding = true;
+        if (hold) {
+            func_15083568(rdram, &call);
+        }
+        else {
+            func_150836CC(rdram, &call);
+        }
+        holding = false;
+    }
 
     Melee setting() {
         if (conker::netplay_profile::active()) {
@@ -85,7 +132,8 @@ namespace {
         return height.value;
     }
 
-    void end_strike(uint8_t* rdram, gpr own, const char* why) {
+    void end_strike(uint8_t* rdram, recomp_context* ctx, gpr character, gpr own, const char* why) {
+        hold_prop(rdram, ctx, character, false);
         if (MEM_BU(0x75, own) == 0) {
             MEM_B(0x75, own) = (int8_t)weapon_aside;
         }
@@ -138,13 +186,16 @@ extern "C" void conker_mp_melee_frame(uint8_t* rdram, recomp_context* ctx) {
             striking = 0;   // another level: what was put aside went with the last
         }
         else if (dead) {
-            end_strike(rdram, own, "dead");
+            end_strike(rdram, ctx, character, own, "dead");
         }
         else if (strike_frames > 2 && MEM_HU(0x84, character) != striking) {
-            end_strike(rdram, own, "ended");
+            end_strike(rdram, ctx, character, own, "ended");
         }
         else if (strike_frames > longest_strike) {
-            end_strike(rdram, own, "too long");
+            end_strike(rdram, ctx, character, own, "too long");
+        }
+        else if (MEM_HU(0x84, character) == striking) {
+            hold_prop(rdram, ctx, character, true);
         }
         return;
     }
@@ -171,6 +222,34 @@ extern "C" void conker_mp_melee_frame(uint8_t* rdram, recomp_context* ctx) {
     strike_frames = 0;
     if (logging) {
         std::printf("[melee] strike %X, model %02X, weapon %X (%X) aside\n", striking, (uint32_t)MEM_BU(0x4, character), weapon_aside, usual_aside);
+        std::fflush(stdout);
+    }
+#endif
+}
+
+// func_15083568 at 0x1508356C: $a0 the character (or object) given a prop, $a1 its number.
+extern "C" void conker_mp_melee_prop(uint8_t* rdram, recomp_context* ctx) {
+#if defined(CONKER_RT64)
+    if (striking == 0 || holding || (uint32_t)ctx->r4 != player_one) {
+        return;
+    }
+    const uint32_t number = (uint32_t)ctx->r5;
+    if (logging) {
+        std::printf("[melee] prop %X given at frame %d of strike %X, from %08X\n", number, strike_frames, striking, (uint32_t)ctx->r31);
+        std::fflush(stdout);
+    }
+    Prop* prop = prop_of(striking);
+    if (prop != nullptr && prop->number == 0 && MEM_HU(0x84, ctx->r4) == striking) {
+        prop->number = number;
+    }
+#endif
+}
+
+// func_150836CC at 0x150836D0: the same, for one taken away.
+extern "C" void conker_mp_melee_prop_away(uint8_t* rdram, recomp_context* ctx) {
+#if defined(CONKER_RT64)
+    if (logging && striking != 0 && !holding && (uint32_t)ctx->r4 == player_one) {
+        std::printf("[melee] prop %X taken away at frame %d of strike %X, from %08X\n", (uint32_t)ctx->r5, strike_frames, striking, (uint32_t)ctx->r31);
         std::fflush(stdout);
     }
 #endif

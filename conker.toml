@@ -735,6 +735,17 @@ func = "func_150642AC"
 before_vram = 0x15064950
 text = "{ extern void conker_mp_melee_strike(uint8_t*, recomp_context*); conker_mp_melee_strike(rdram, ctx); }"
 
+# The props a strike is done with, put in a character's hands and taken away ($a0 the character, $a1 the prop).
+[[patches.hook]]
+func = "func_15083568"
+before_vram = 0x1508356C
+text = "{ extern void conker_mp_melee_prop(uint8_t*, recomp_context*); conker_mp_melee_prop(rdram, ctx); }"
+
+[[patches.hook]]
+func = "func_150836CC"
+before_vram = 0x150836D0
+text = "{ extern void conker_mp_melee_prop_away(uint8_t*, recomp_context*); conker_mp_melee_prop_away(rdram, ctx); }"
+
 # Aiming Camera (host/src/aim_camera.cpp): over the shoulder while aiming a gun in the look mode. func_15120158 has
 # just had the camera's distance and height set for what's aimed (func_151216F8 returned, $s0 the camera).
 [[patches.hook]]
