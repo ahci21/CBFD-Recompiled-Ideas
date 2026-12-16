@@ -42,7 +42,7 @@ namespace {
         double lowest;
         double enhanced, retro;
     };
-    const std::array<Effect, 13> effects = {{
+    const std::array<Effect, 14> effects = {{
         { "visual_glow", "Glow",
             "Fire, lava, lamps and shots glow softly round their edges. Only what's bright does.", 0.0, 100.0, 35.0 },
         { "visual_contrast", "Contrast",
@@ -70,6 +70,9 @@ namespace {
             "Explosions and heavy blows close by throw dirt on the screen and shake it a little.", 0.0, 70.0, 0.0 },
         { "visual_low_health", "Screen: Low Health",
             "With one or two chocolates left the colours fade, and the screen's edges beat.", 0.0, 60.0, 0.0 },
+        { "visual_enemy_blood", "Screen: Enemy Blood",
+            "Whoever you strike down close by leaves their blood on the screen, in its own colour. Blades and saws leave more.",
+            0.0, 70.0, 0.0 },
     }};
 
     // A style is being set: the strengths changing with it aren't changed by hand.
@@ -145,7 +148,7 @@ void conker::visuals::update() {
     if (config == nullptr) {
         return;
     }
-    std::array<float, 13> strengths{};
+    std::array<float, 14> strengths{};
     if (!shown_original) {
         for (size_t i = 0; i < effects.size(); i++) {
             strengths[i] = std::clamp((float)(std::get<double>(config->get_option_value(effects[i].id)) / 100.0), -1.0f, 1.0f);
@@ -153,7 +156,7 @@ void conker::visuals::update() {
     }
     RT64::setPostEffectStrengths(strengths[0], strengths[1], strengths[2], strengths[3], strengths[4], strengths[5], strengths[6],
         strengths[7], strengths[8]);
-    conker::screen_effects::update({ strengths[9], strengths[10], strengths[11], strengths[12] });
+    conker::screen_effects::update({ strengths[9], strengths[10], strengths[11], strengths[12], strengths[13] });
 }
 
 void conker::visuals::toggle_original() {

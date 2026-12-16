@@ -54,8 +54,10 @@ yourself instead, read on.
 - A **Visuals** tab, all off at first: **Enhanced** (lights that glow, flare and
   cast rays, fuller and warmer colours, sharper edges) and **Retro TV** (a television's lines),
   each effect with its own strength. Enhanced also has what happens to Conker land on the
-  screen: blood that runs and dries, water streaming off as he comes up, drops in the rain,
-  dirt from explosions, and colours that fade with little health left (not in split screen). **F9** compares the picture with the original while playing.
+  screen: blood that runs and dries, that of whoever he strikes down close by (in its own
+  colour, most of all with the katana and the chainsaw), water streaming off as he comes up,
+  drops in the rain, dirt from explosions, and colours that fade with little health left (not
+  in split screen). **F9** compares the picture with the original while playing.
 - Shadows ease toward the light they're cast from, instead of snapping about with
   flickering lights.
 - Achievements, the program's own, for reaching the game's scenes.

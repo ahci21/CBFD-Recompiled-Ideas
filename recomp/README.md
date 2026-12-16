@@ -582,6 +582,10 @@ then, each with its own moment, course and end. They're packed into integers to 
 the 128 bytes every Vulkan device takes. The rain's drops go by the game's own rain: its state machine
 (`func_15179008`, state at 0x800DD446) keeps up to 300 drops round the camera (how many, 0x800DD436), and
 the hook on `func_15179B14`, which puts the splashes on the ground each frame it rains, reads it.
+Others' blood goes by two hooks: `func_1505B9C4`, which every harm done goes through (who, by whom, and with
+what: kind 0x2F is the chainsaw's, 0x33 and 0x34 the katana's), and `func_15138C80`, a head coming off; whether
+they died is seen as the next frame starts. Its colour goes by the character's model, as `func_15137610` picks
+it for a shot: blood, or the Tediz' stuffing. With `CONKER_AIM_LOG` set the log tells of each (`[blood]`).
 `CONKER_SCREEN_TEST=1` shows them all in turn, four seconds each.
 
 RecompFrontend (`recompfrontend.patch`): mouse buttons can be bound, with the

@@ -449,7 +449,7 @@ namespace conker {
         void game_frame(uint8_t* rdram);
         // On the main thread (visuals.cpp): hands what's on the screen to RT64, each by its strength, 0 to 1.
         struct Strengths {
-            float blood = 0.0f, water = 0.0f, dirt = 0.0f, low_health = 0.0f;
+            float blood = 0.0f, water = 0.0f, dirt = 0.0f, low_health = 0.0f, enemy_blood = 0.0f;
         };
         void update(const Strengths& strengths);
     }

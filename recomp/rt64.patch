@@ -4668,10 +4668,10 @@ index 0000000..1568b7b
 +}
 diff --git a/src/shaders/ConkerPostPS.hlsl b/src/shaders/ConkerPostPS.hlsl
 new file mode 100644
-index 0000000..9ad4f1f
+index 0000000..702fc69
 --- /dev/null
 +++ b/src/shaders/ConkerPostPS.hlsl
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,576 @@
 +//
 +// RT64
 +//
@@ -4804,9 +4804,51 @@ index 0000000..9ad4f1f
 +    return landed;
 +}
 +
++// Blood, from its event: what's in the top byte is its seed (5 bits) and its kind (3), how it landed and whose it is.
++static const uint BloodWound = 0;       // The player's own.
++static const uint BloodSplash = 1;      // From someone struck close by.
++static const uint BloodSlash = 2;       // From a blade, in a line across the screen.
++static const uint BloodSpray = 3;       // From a saw, fine drops.
++
++Landed UnpackBlood(uint packed) {
++    Landed landed = Unpack(packed);
++    landed.seed = float(packed >> 27);
++    return landed;
++}
++
++// The runs a wound leaves at p, which go down at their own pace and stop.
++float RunsOf(Landed wound, float2 p, float aspect, float likely) {
++    float runs = 0.0f;
++    const float Columns = 13.0f;
++    const float column = floor(p.x * Columns);
++    for (int c = -1; c <= 1; c++) {
++        const float2 at = float2(column + float(c), 1.0f);
++        const float seed = wound.seed + 40.0f;
++        const float x = (at.x + 0.2f + 0.6f * Random(at, seed)) / Columns;
++        const float top = Random(at, seed + 1.0f) * 0.55f - 0.08f;
++        const float since = wound.age - 0.15f - 0.9f * Random(at, seed + 4.0f);
++        if ((since <= 0.0f) || (Random(at, seed + 2.0f) > wound.amount * TowardEdge(float2(x / aspect, top)) * likely)) {
++            continue;
++        }
++
++        // Fast at first, then slower as it thins; it dries from the top down.
++        const float length0 = 0.08f + 0.30f * Random(at, seed + 3.0f);
++        const float reach = length0 * (1.0f - exp(-since * (0.5f + 0.9f * Random(at, seed + 5.0f))));
++        const float dried = length0 * saturate((since - 2.6f) / 2.2f);
++        const float down = p.y - top;
++        const float wander = (Noise(float2(p.y * 13.0f, at.x * 5.0f + wound.seed)) - 0.5f) * 0.018f;
++        const float width = lerp(0.0075f, 0.0035f, saturate(down / max(reach, 0.001f))) * (0.7f + 0.6f * Noise(float2(p.y * 40.0f, at.x)));
++        const float body = smoothstep(width, width * 0.35f, abs(p.x - x - wander)) * smoothstep(dried - 0.005f, dried + 0.02f, down) * step(down, reach);
++        const float bead = smoothstep(0.0085f, 0.004f, length(float2(p.x - x - wander, (down - reach) * 0.7f))) * saturate((4.8f - since) * 2.0f);
++        runs = max(runs, max(body * 0.8f, bead));
++    }
++
++    return runs;
++}
++
 +// One wound's blood at p (the screen's height is 1; q is p with its edges made ragged). Every splash lands in its own
 +// moment, spreads as it hits, runs together with what it meets, and dries from its edges in, the small ones first. The
-+// bigger ones leave runs, which go down at their own pace and stop.
++// bigger ones leave runs.
 +float BloodOf(Landed wound, float2 p, float2 q0, float aspect) {
 +    const float2 screenMiddle = float2(aspect * 0.5f, 0.5f);
 +    float field = 0.0f;
@@ -4846,44 +4888,121 @@ index 0000000..9ad4f1f
 +        }
 +    }
 +
-+    float runs = 0.0f;
-+    const float Columns = 13.0f;
-+    const float column = floor(p.x * Columns);
-+    for (int c = -1; c <= 1; c++) {
-+        const float2 at = float2(column + float(c), 1.0f);
-+        const float seed = wound.seed + 40.0f;
-+        const float x = (at.x + 0.2f + 0.6f * Random(at, seed)) / Columns;
-+        const float top = Random(at, seed + 1.0f) * 0.55f - 0.08f;
-+        const float since = wound.age - 0.15f - 0.9f * Random(at, seed + 4.0f);
-+        if ((since <= 0.0f) || (Random(at, seed + 2.0f) > wound.amount * TowardEdge(float2(x / aspect, top)) * 0.62f)) {
++    return max(smoothstep(0.16f, 0.62f, field), RunsOf(wound, p, aspect, 0.62f));
++}
++
++// What someone struck close by leaves at p, by its kind: drops thrown onto the glass, smaller and sooner gone than the
++// player's own. No drop reaches more than half a cell from its middle, so four cells are all that can touch p. The
++// Tediz' stuffing is in tufts: softer at the edges and uneven.
++float ThrownOf(Landed hit, uint shape, bool stuffing, float2 p, float2 q0, float aspect) {
++    const bool slash = (shape == BloodSlash), spray = (shape == BloodSpray);
++    if (hit.age > (spray ? 2.2f : 4.0f)) {
++        return 0.0f;
++    }
++
++    // The line a blade goes along, through somewhere about the middle, and how far along it and off it p is.
++    const float2 seeded = float2(hit.seed, 5.0f);
++    const float angle = lerp(0.30f, 0.95f, Random(seeded, 1.0f)) * ((Random(seeded, 2.0f) < 0.5f) ? -1.0f : 1.0f);
++    const float2 way = float2(cos(angle), sin(angle));
++    const float2 through = float2(aspect * lerp(0.35f, 0.65f, Random(seeded, 3.0f)), lerp(0.30f, 0.70f, Random(seeded, 4.0f)));
++    const float thickest = 0.08f + 0.12f * hit.amount;
++    if (slash && (abs(dot(p - through, float2(-way.y, way.x))) > thickest * 2.5f + 0.15f)) {
++        return 0.0f;
++    }
++
++    const float2 drops = lerp(p, q0, 0.45f);
++    float field = 0.0f;
++    for (int layer = spray ? 1 : 0; layer < 3; layer++) {
++        const float cells = (layer == 0) ? 3.4f : ((layer == 1) ? 9.0f : 26.0f);
++        const float likely = (layer == 0) ? 0.85f : ((layer == 1) ? 0.75f : 0.55f);
++        const float2 q = ((layer == 0) ? q0 : drops) * cells;
++        const float2 first = floor(q - 0.5f);
++        const float seed = hit.seed + 60.0f + float(shape) * 40.0f + float(layer) * 7.0f;
++        for (int i = 0; i < 4; i++) {
++            const float2 at = first + float2(i & 1, i >> 1);
++            const float2 centre = at + float2(Random(at, seed), Random(at, seed + 1.0f));
++            const float2 place = centre / cells;
++            const float edge = TowardEdge(float2(place.x / aspect, place.y));
++            float kept = edge, along = 0.0f;
++            if (slash) {
++                // Strung along the line, the fine ones further off it.
++                const float2 from = place - through;
++                along = dot(from, way);
++                const float off = dot(from, float2(-way.y, way.x)) / (thickest * (0.6f + 0.5f * float(layer)));
++                kept = exp(-off * off) * lerp(0.32f, 1.0f, edge) * 2.0f;
++            }
++            else {
++                // In patches, as it was thrown.
++                kept *= 0.35f + 1.3f * Noise(place * 3.5f + hit.seed * 1.7f);
++            }
++
++            if (Random(at, seed + 2.0f) > hit.amount * kept * likely) {
++                continue;
++            }
++
++            // A slash lands from one end of its line to the other.
++            const float size = Random(at, seed + 3.0f);
++            const float since = hit.age - 0.10f * Random(at, seed + 5.0f) - (slash ? 0.09f * saturate(0.5f + along / aspect) : 0.0f);
++            const float life = (spray ? 0.6f : 1.3f) + (spray ? 1.2f : 2.3f) * size;
++            const float there = smoothstep(0.0f, 0.07f, since) * saturate((life - since) / (life * 0.5f));
++            if (there <= 0.0f) {
++                continue;
++            }
++
++            // Stretched the way it was thrown: along the blade's line, or outward.
++            const float2 thrown = slash ? way : normalize(place - float2(aspect * 0.5f, 0.5f) + 0.001f);
++            const float stretch = (slash ? 1.7f : 1.0f) + 0.7f * Random(at, seed + 4.0f);
++            const float radius = min((spray ? 0.12f : 0.17f) + (spray ? 0.30f : 0.36f) * size * size, 0.5f / stretch) * sqrt(there);
++            float2 away = q - centre;
++            away -= thrown * dot(away, thrown) * (1.0f - 1.0f / stretch);
++            const float part = saturate(1.0f - dot(away, away) / max(radius * radius, 0.0001f));
++            field += part * part;
++        }
++    }
++
++    if (stuffing) {
++        return smoothstep(0.04f, 0.85f, field) * (0.65f + 0.35f * Noise(p * 90.0f));
++    }
++
++    const float thickness = smoothstep(0.16f, 0.62f, field);
++    if (shape != BloodSplash) {
++        return thickness;
++    }
++
++    // A few runs, sooner over than the player's own.
++    hit.seed += 100.0f;
++    hit.age *= 1.6f;
++    return max(thickness, RunsOf(hit, p, aspect, 0.18f));
++}
++
++// How thick the blood is at p, and whether the thickest there is stuffing (1) or blood (0).
++float2 BloodAt(float2 p, float aspect) {
++    const float2 q = Ragged(p, 1.0f);
++    float2 thickest = 0.0f;
++    for (int i = 0; i < 4; i++) {
++        const uint packed = gConstants.blood[i];
++        if (packed == 0) {
 +            continue;
 +        }
 +
-+        // Fast at first, then slower as it thins; it dries from the top down.
-+        const float length0 = 0.08f + 0.30f * Random(at, seed + 3.0f);
-+        const float reach = length0 * (1.0f - exp(-since * (0.5f + 0.9f * Random(at, seed + 5.0f))));
-+        const float dried = length0 * saturate((since - 2.6f) / 2.2f);
-+        const float down = p.y - top;
-+        const float wander = (Noise(float2(p.y * 13.0f, at.x * 5.0f + wound.seed)) - 0.5f) * 0.018f;
-+        const float width = lerp(0.0075f, 0.0035f, saturate(down / max(reach, 0.001f))) * (0.7f + 0.6f * Noise(float2(p.y * 40.0f, at.x)));
-+        const float body = smoothstep(width, width * 0.35f, abs(p.x - x - wander)) * smoothstep(dried - 0.005f, dried + 0.02f, down) * step(down, reach);
-+        const float bead = smoothstep(0.0085f, 0.004f, length(float2(p.x - x - wander, (down - reach) * 0.7f))) * saturate((4.8f - since) * 2.0f);
-+        runs = max(runs, max(body * 0.8f, bead));
-+    }
++        const uint kind = (packed >> 24) & 7;
++        const uint shape = kind & 3;
++        const bool stuffing = (kind & 4) != 0;
++        const Landed hit = UnpackBlood(packed);
++        float thickness;
++        if (shape == BloodWound) {
++            thickness = BloodOf(hit, p, q, aspect);
++        }
++        else {
++            thickness = ThrownOf(hit, shape, stuffing, p, q, aspect);
++        }
 +
-+    return max(smoothstep(0.16f, 0.62f, field), runs);
-+}
-+
-+float BloodAt(float2 p, float aspect) {
-+    const float2 q = Ragged(p, 1.0f);
-+    float thickness = 0.0f;
-+    for (int i = 0; i < 4; i++) {
-+        if (gConstants.blood[i] != 0) {
-+            thickness = max(thickness, BloodOf(Unpack(gConstants.blood[i]), p, q, aspect));
++        if (thickness > thickest.x) {
++            thickest = float2(thickness, stuffing ? 1.0f : 0.0f);
 +        }
 +    }
 +
-+    return thickness;
++    return thickest;
 +}
 +
 +// A drop standing at `centre`, `size` across (in cells), seen at q.
@@ -5102,12 +5221,19 @@ index 0000000..9ad4f1f
 +
 +    if (any(gConstants.blood != 0)) {
 +        const float Step = 0.003f;
-+        const float thickness = BloodAt(onGlass, aspect);
++        const float2 blood = BloodAt(onGlass, aspect);
++        const float thickness = blood.x;
 +        if (thickness > 0.0f) {
-+            const float2 slope = float2(BloodAt(onGlass + float2(Step, 0.0f), aspect), BloodAt(onGlass + float2(0.0f, Step), aspect)) - thickness;
++            const float2 slope = float2(BloodAt(onGlass + float2(Step, 0.0f), aspect).x, BloodAt(onGlass + float2(0.0f, Step), aspect).x) - thickness;
 +            const float wet = pow(saturate(-(slope.x + slope.y) * 1.7f), 3.0f);
 +            const float3 red = lerp(float3(0.42f, 0.012f, 0.008f), float3(0.17f, 0.0f, 0.0f), thickness) + color * float3(0.18f, 0.0f, 0.0f);
-+            color = lerp(color, red + wet * float3(0.34f, 0.22f, 0.20f), smoothstep(0.0f, 0.5f, thickness) * 0.90f);
++            float3 landed = red + wet * float3(0.34f, 0.22f, 0.20f);
++            if (blood.y > 0.5f) {
++                // Stuffing doesn't shine: only a little light and shade on its tufts.
++                landed = lerp(float3(0.60f, 0.58f, 0.30f), float3(0.84f, 0.83f, 0.46f), thickness) * (1.0f - clamp((slope.x + slope.y) * 0.5f, -0.10f, 0.25f));
++            }
++
++            color = lerp(color, landed, smoothstep(0.0f, 0.5f, thickness) * 0.90f);
 +        }
 +    }
 +
@@ -5124,10 +5250,10 @@ index 0000000..9ad4f1f
 +}
 diff --git a/src/shared/rt64_conker_post.h b/src/shared/rt64_conker_post.h
 new file mode 100644
-index 0000000..6241403
+index 0000000..5bd955c
 --- /dev/null
 +++ b/src/shared/rt64_conker_post.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,58 @@
 +//
 +// RT64
 +//
@@ -5170,6 +5296,8 @@ index 0000000..6241403
 +        float glare;        // Whether there's a star or rays to add.
 +        // What has landed on the screen, each time of its own: its seed (8 bits), how much of it (8) and how long ago
 +        // (16, in 1/2048 of a second), from the highest. 0 for none. As integers they fit in what every device takes.
++        // Blood's seed is 5 bits, then its kind in 3: how it landed (0 the player's own wound, 1 a splash from someone
++        // struck close by, 2 a blade's slash, 3 a saw's fine spray), and 4 more if it's the Tediz' yellow stuffing.
 +        uint4 blood;
 +        uint2 dirt;
 +        uint surfaced;      // Coming up out of the water.

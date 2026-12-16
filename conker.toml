@@ -1022,3 +1022,14 @@ text = "{ extern void conker_more_bots_score_rank_name(uint8_t*, recomp_context*
 func = "func_15179B14"
 before_vram = 0x15179B14
 text = "{ extern void conker_rain(uint8_t*, recomp_context*); conker_rain(rdram, ctx); }"
+
+# Who harms whom, and whose head comes off: others' blood on the screen (host/src/screen_effects.cpp).
+[[patches.hook]]
+func = "func_1505B9C4"
+before_vram = 0x1505B9C4
+text = "{ extern void conker_harmed(uint8_t*, recomp_context*); conker_harmed(rdram, ctx); }"
+
+[[patches.hook]]
+func = "func_15138C80"
+before_vram = 0x15138C80
+text = "{ extern void conker_gore(uint8_t*, recomp_context*); conker_gore(rdram, ctx); }"
