@@ -192,7 +192,18 @@ namespace {
 
         // With Z and R on the mouse buttons, the mouse turns the camera too (the C-buttons stay on IJKL).
         recompinput::add_input_preset({ "Standard", InputDevice::Keyboard, {}, [](int) {
+            conker::look_aim::turn_off_modern_aiming();
             conker::look_aim::turn_on_mouse_camera();
+        } });
+        // A modern third-person shooter's: the left button attacks and fires (B; Z in multiplayer, with Aiming:
+        // Modern Fire), the right aims (R), and the mouse aims while W, A, S, D move (Swap Sticks). The wheel stays on
+        // the D-pad, which zooms the sniper scope.
+        recompinput::add_input_preset({ "Modern", InputDevice::Keyboard, {
+            { GameInput::B, { InputField::mouse(SDL_BUTTON_LEFT), key(SDL_SCANCODE_E) } },
+            { GameInput::R, { InputField::mouse(SDL_BUTTON_RIGHT) } },
+            { GameInput::Z, { key(SDL_SCANCODE_LCTRL) } },
+        }, [](int) {
+            conker::look_aim::turn_on_modern_aiming();
         } });
         // The keyboard's defaults before issue #149.
         recompinput::add_input_preset({ "Classic", InputDevice::Keyboard, {
@@ -209,7 +220,9 @@ namespace {
             { GameInput::DPAD_RIGHT, { key(SDL_SCANCODE_L) } },
             { GameInput::DPAD_UP, { key(SDL_SCANCODE_I), InputField::mouse(InputField::mouse_wheel_up) } },
             { GameInput::DPAD_DOWN, { key(SDL_SCANCODE_K), InputField::mouse(InputField::mouse_wheel_down) } },
-        }, nullptr });
+        }, [](int) {
+            conker::look_aim::turn_off_modern_aiming();
+        } });
     }
 }
 

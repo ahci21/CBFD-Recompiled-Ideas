@@ -30,6 +30,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -154,6 +156,7 @@ namespace {
         const std::string aim_reticle_size = "aim_reticle_size";
         const std::string aim_swap_sticks = "aim_swap_sticks";
         const std::string aim_lock_on = "aim_lock_on";
+        const std::string aim_modern = "aim_modern_fire";
     }
 
     enum class Response : uint32_t { Smooth, Direct };
@@ -427,6 +430,12 @@ void conker::look_aim::add_camera_options(recomp::config::Config& config) {
         "camera with it) toward one, whatever the stick does. <recomp-color primary>On</recomp-color> matches the "
         "original game. Off leaves the aim to you.",
         toggle, Toggle::On);
+    config.add_enum_option(options::aim_modern, "Aiming: Modern Fire",
+        "Makes the left mouse button the trigger everywhere, when it's bound to B (as the keyboard's "
+        "<recomp-color primary>Modern</recomp-color> preset in Controls has it): B attacks in the story, but in "
+        "multiplayer Z fires, so there the click presses Z instead. B's other keys stay B. "
+        "<recomp-color primary>Off</recomp-color> leaves the click as it's bound.",
+        toggle, Toggle::Off);
 }
 
 // The Mouse & Gyro tab. The sensitivities are RecompFrontend's options (same ids, so saved values carry
@@ -734,6 +743,49 @@ void conker::look_aim::turn_on_mouse_camera() {
     }
 }
 
+// The keyboard's Modern preset: a third-person shooter's aiming, from the settings there are for it.
+void conker::look_aim::turn_on_modern_aiming() {
+    set_toggle_option(options::aim_modern, true);
+    set_toggle_option(options::aim_swap_sticks, true);
+    set_toggle_option(options::aim_lock_on, false);
+    if (recomp::config::Config* config = recompui::config::find_option_config(options::aim_reticle)) {
+        // A reticle already chosen is kept.
+        if (option<ReticleStyle>(options::aim_reticle) == ReticleStyle::Off) {
+            config->update_option_value(options::aim_reticle, static_cast<uint32_t>(ReticleStyle::Crosshair));
+        }
+    }
+    if (recomp::config::Config* config = recompui::config::find_option_config(options::mouse_response)) {
+        config->update_option_value(options::mouse_response, static_cast<uint32_t>(Response::Direct));
+    }
+    turn_on_mouse_camera();
+}
+
+void conker::look_aim::turn_off_modern_aiming() {
+    if (option<Toggle>(options::aim_modern, Toggle::Off) != Toggle::On) {
+        return;
+    }
+    set_toggle_option(options::aim_modern, false);
+    set_toggle_option(options::aim_swap_sticks, false);
+    set_toggle_option(options::aim_lock_on, true);
+    if (recomp::config::Config* config = recompui::config::find_option_config(options::aim_reticle)) {
+        config->update_option_value(options::aim_reticle, static_cast<uint32_t>(ReticleStyle::Off));
+    }
+    if (recomp::config::Config* config = recompui::config::find_option_config(options::mouse_response)) {
+        config->update_option_value(options::mouse_response, static_cast<uint32_t>(Response::Smooth));
+    }
+}
+
+namespace {
+    // Whether the scene is a multiplayer arena (D_800BE616, see model_detail.cpp), from the game thread
+    // (leap_frame), for the input thread.
+    std::atomic<bool> in_arena = false;
+}
+
+// Read for this machine's own input, so in a netplay match too (own_option): the button it gives is what's sent.
+bool conker::look_aim::left_click_presses_z() {
+    return in_arena && own_option(options::aim_modern, Toggle::Off) == Toggle::On;
+}
+
 // The mouse turned on the first time it's used to play: the keyboard's defaults (Standard) have Z and R on the mouse
 // buttons, but Mouse: Sensitivity starts at 0 (the mouse off, the cursor free), so it neither aimed nor turned the
 // camera until the preset was loaded or the sensitivity raised. Once the mouse has been on (turned on here, by the
@@ -788,7 +840,53 @@ namespace {
     float leap_x = 0.0f, leap_y = 0.0f;
 }
 
+// Started with CONKER_AIM_LOG set, the log gets a line each time what player 1 is doing with a weapon changes, or B,
+// Z or R is pressed or let go: for finding out which states each weapon aims, walks and fires in.
+// - scene: D_800BE9F0. state, anim: Conker's object's +0x4 and +0x84. cam: his camera's +0x23E (the shotgun's 0x3B,
+//   the slingshot's 0x2...). aim: which aiming mode ran since the last frame (look and its state, or second).
+// - angle: the aiming angle (+0x12 of his +0x31C), facing: +0x7A. lock: +0x84 of +0x31C, an enemy to lock on to.
+namespace {
+    const bool aim_log = std::getenv("CONKER_AIM_LOG") != nullptr;
+    constexpr int32_t no_aim = -1, second_aim = -2;
+    int32_t aim_log_mode = no_aim;
+
+    void log_aim_frame(uint8_t* rdram) {
+        const int32_t mode = aim_log_mode;
+        aim_log_mode = no_aim;
+        const gpr conker = (gpr)(int32_t)conker_object;
+        const uint32_t own = (uint32_t)MEM_W(0x31C, conker);
+        const uint32_t camera = (uint32_t)MEM_W(0, (gpr)(int32_t)0x800DBFF0);
+        auto in_ram = [](uint32_t address) { return address >= 0x80000000u && address < 0x80800000u; };
+        if (!in_ram(own) || !in_ram(camera)) {
+            return;
+        }
+        const uint32_t held = (uint32_t)MEM_W(0, (gpr)(int32_t)0x800CC290) & 0x6010u;
+        const uint32_t state = MEM_BU(0x4, conker), cam = MEM_BU(0x23E, (gpr)(int32_t)camera);
+        static uint32_t last_held = 0, last_state = ~0u, last_cam = ~0u;
+        static int32_t last_mode = no_aim;
+        if (held == last_held && state == last_state && cam == last_cam && mode == last_mode) {
+            return;
+        }
+        last_held = held;
+        last_state = state;
+        last_cam = cam;
+        last_mode = mode;
+        char aim[16] = "none";
+        if (mode == second_aim) std::snprintf(aim, sizeof(aim), "second");
+        else if (mode != no_aim) std::snprintf(aim, sizeof(aim), "look %X", (uint32_t)mode);
+        std::printf("[aim] scene %X state %02X anim %X cam %02X aim %s held %s%s%s angle %d facing %d lock %d\n",
+            (uint32_t)MEM_W(0, (gpr)(int32_t)0x800BE9F0), state, (uint32_t)MEM_HU(0x84, conker), cam, aim,
+            (held & 0x4000) ? "B" : "-", (held & 0x2000) ? "Z" : "-", (held & 0x10) ? "R" : "-",
+            (int)MEM_H(0x12, (gpr)(int32_t)own), (int)MEM_H(0x7A, conker), (int)MEM_BU(0x84, (gpr)(int32_t)own));
+        std::fflush(stdout);
+    }
+}
+
 void conker::look_aim::leap_frame(uint8_t* rdram) {
+    if (aim_log) {
+        log_aim_frame(rdram);
+    }
+    in_arena = MEM_BU(0, (gpr)(int32_t)0x800BE616) != 0;
     const gpr conker = (gpr)(int32_t)conker_object;
     const uint16_t animation = (uint16_t)MEM_HU(0x84, conker);
     leaping = MEM_BU(0x4, conker) == bank_state && (animation == leap_animation || animation == leap_animation_other_way)
@@ -1002,6 +1100,9 @@ extern "C" void conker_aim_stick(uint8_t* rdram, recomp_context* ctx) {
 #if defined(CONKER_RT64)
     // Aiming: Reticle (reticle.cpp): this camera aims this frame.
     conker::reticle::aim_frame(rdram, ctx->r16);
+    if (aim_log && MEM_BU(0x23D, ctx->r16) == 0) {
+        aim_log_mode = second_aim;
+    }
     // Aiming: Swap Sticks: this camera's player is aiming.
     note_aiming(rdram, ctx->r16, camera_player(rdram, ctx->r16));
     if (turn_stick_x(rdram, ctx->r16)) {
@@ -1052,6 +1153,9 @@ extern "C" void conker_look_targets(uint8_t* rdram, recomp_context* ctx) {
     // Aiming: Reticle (reticle.cpp): the look mode's state ($v0 saved at 0xA0($sp) as it starts,
     // what picks its paths) says whether it's aiming something.
     conker::reticle::look_frame(rdram, ctx->r16, (uint32_t)MEM_W(0xA0, ctx->r29));
+    if (aim_log && MEM_BU(0x23D, ctx->r16) == 0) {
+        aim_log_mode = MEM_W(0xA0, ctx->r29);
+    }
     // Aiming: Swap Sticks: this camera's player is aiming (the look mode, R-Look too: the stick aims, not moves).
     note_aiming(rdram, ctx->r16, camera_player(rdram, ctx->r16));
     if (MEM_BU(0x23D, ctx->r16) == 0) {

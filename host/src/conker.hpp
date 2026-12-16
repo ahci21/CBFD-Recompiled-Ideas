@@ -309,6 +309,14 @@ namespace conker {
         // Turns the mouse camera on (Mouse: Sensitivity 50 if it was 0, and Mouse: Turn the Camera), for the
         // keyboard's Standard preset, which has Z and R on the mouse buttons (conker_config.cpp).
         void turn_on_mouse_camera();
+        // The keyboard's Modern preset (conker_config.cpp): the settings it plays with (Aiming: Modern Fire, Swap
+        // Sticks, a reticle, the mouse's Direct response, no Lock-On, the mouse camera). And, for the other keyboard
+        // presets, putting back the aiming ones' defaults if Modern Fire was on.
+        void turn_on_modern_aiming();
+        void turn_off_modern_aiming();
+        // Aiming: Modern Fire in a multiplayer arena, where Z fires: the left mouse button bound to B presses Z
+        // instead (frontend.cpp).
+        bool left_click_presses_z();
         // Each frame, on the main thread (frontend.cpp): with `mouse_used` (a mouse button or the wheel in play since
         // the last frame), turns the mouse on (Mouse: Sensitivity 50) if it has never been on.
         void update_mouse_first_use(bool mouse_used);

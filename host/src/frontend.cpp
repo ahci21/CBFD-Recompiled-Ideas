@@ -726,6 +726,8 @@ namespace {
         uint16_t left_stick_buttons = 0;
         float cur_x = 0.0f;
         float cur_y = 0.0f;
+        // Aiming: Modern Fire: in a multiplayer arena the left click bound to B presses Z, which fires there.
+        const bool click_presses_z = keyboard && conker::look_aim::left_click_presses_z();
         for (size_t b = 0; b < std::size(button_values); b++) {
             GameInput input = (GameInput)((size_t)GameInput::N64_BUTTON_START + b);
             bool pressed = false;
@@ -749,7 +751,14 @@ namespace {
                 if (keyboard && kb_profile >= 0) {
                     const recompinput::InputField& field = binding(kb_profile, input, i);
                     if (is_keyboard_or_mouse(field)) {
-                        pressed |= recompinput::get_input_digital(0, field);
+                        const bool down = recompinput::get_input_digital(0, field);
+                        if (click_presses_z && input == GameInput::B && field.input_type == recompinput::InputType::Mouse &&
+                            field.input_id == SDL_BUTTON_LEFT) {
+                            cur_buttons |= down ? 0x2000 : 0;
+                        }
+                        else {
+                            pressed |= down;
+                        }
                     }
                 }
             }
