@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include <SDL.h>
@@ -1239,4 +1240,69 @@ extern "C" void conker_hud_models_to_sides(uint8_t* rdram, recomp_context* ctx) 
         moved_matrices[moved_next] = { mtx, fixed_matrix(rdram, mtx, 12), x };
         moved_next = (moved_next + 1) % 8;
     }
+}
+
+// Where the frame's drawing has got to, for the Visuals tab's effects (gEXConkerScenePoint, rt64.patch): RT64 puts them on
+// the scene there, so the blood and the drops on the screen don't cover the HUD, nor does the glow blur its text.
+// func_1501878C draws each camera's level (func_15019464) and objects (func_150195A0), then what goes over the whole
+// frame (func_150198FC: tints and fades, the pause's picture, the HUD, text).
+//
+// With no point in a frame the effects go on the finished picture, HUD and all:
+// - In split screen, where the views share what's landed on the screen.
+// - With the motion blur that func_150195A0 draws (D_800BE575 at 2): it mixes in the last frame's picture before the
+//   scene ends, and the effects in it would be put on again, more each frame.
+// - On the netplay harness, which compares what the game writes. CONKER_NO_SCENE_PASS leaves them out too, to compare.
+namespace {
+    constexpr uint32_t g_ex_conkerscenepoint_v1 = 0x000036;
+    constexpr uint32_t point_solid = 0, point_scene = 1;
+
+    // A speech bubble has ended the scene in the frame being made.
+    bool bubble_ended_scene = false;
+
+    bool marks_scene(uint8_t* rdram) {
+        static const bool never = std::getenv("CONKER_NO_SCENE_PASS") != nullptr;
+        constexpr uint32_t cameras_pointer = 0x800BE628, motion_blur_kind = 0x800BE575;
+        const uint32_t view = (uint32_t)MEM_W(0, (gpr)(int32_t)cameras_pointer);
+        if (never || conker::netplay_profile::active() || view < 0x80000000u || view >= 0x80800000u ||
+            MEM_BU(0, (gpr)(int32_t)motion_blur_kind) == 2) {
+            return false;
+        }
+        // The first camera's bounds: all of the frame, unless there are more.
+        const gpr camera = (gpr)(int32_t)view;
+        return read_float(rdram, camera, 0x2C) <= 4.0f && read_float(rdram, camera, 0x30) >= 286.0f &&
+            read_float(rdram, camera, 0x24) <= 4.0f && read_float(rdram, camera, 0x28) >= 210.0f;
+    }
+
+    void mark_scene(uint8_t* rdram, recomp_context* ctx, uint32_t point) {
+#if defined(CONKER_RT64)
+        if (marks_scene(rdram)) {
+            put_command(rdram, ctx->r4, (rt64_hook_opcode << 24) | rt64_hook_magic, (rt64_hook_op_enable << 28) | rt64_extended_opcode);
+            put_command(rdram, ctx->r4, (rt64_extended_opcode << 24) | g_ex_conkerscenepoint_v1, point);
+        }
+#endif
+    }
+}
+
+// func_150195A0 at 0x150198C4: the level and its objects are drawn, and the particles in front of them are next ($a0, where
+// func_151674F8 writes them).
+extern "C" void conker_scene_solid(uint8_t* rdram, recomp_context* ctx) {
+    mark_scene(rdram, ctx, point_solid);
+}
+
+// func_1516B6BC, which draws a speech bubble, at its first instruction ($a0, where it writes). The bubbles are among the
+// scene's last particles, flat on the screen and always on top, and their white glowed so much that their text couldn't be
+// read: the scene ends at the frame's first one.
+extern "C" void conker_scene_bubble(uint8_t* rdram, recomp_context* ctx) {
+    if (!bubble_ended_scene) {
+        mark_scene(rdram, ctx, point_scene);
+        bubble_ended_scene = true;
+    }
+}
+
+// func_150198FC, at its first instruction ($a0, where it writes).
+extern "C" void conker_scene_end(uint8_t* rdram, recomp_context* ctx) {
+    if (!bubble_ended_scene) {
+        mark_scene(rdram, ctx, point_scene);
+    }
+    bubble_ended_scene = false;
 }

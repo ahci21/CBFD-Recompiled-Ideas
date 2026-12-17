@@ -570,8 +570,7 @@ a glow round what's bright, contrast, saturation, warmth, sharpness, darker corn
 lines. As a frame is presented (`PresentQueue::threadPresent`), `VIRenderer::prepareEffects` makes the
 glow in a picture 270 lines high (`ConkerBloomPS`: the bright parts, then blurred across and down), and
 `ConkerPostPS` shows the frame with all of them in place of `VideoInterfacePS`. What's drawn over the
-picture after (the menus, the host's overlays) isn't touched; the game's HUD, part of it, is. With every
-strength at 0, `VIRenderer::render` goes the way it did, with its own shaders. The host sets the
+picture after (the menus, the host's overlays) isn't touched. With every strength at 0, `VIRenderer::render` goes the way it did, with its own shaders. The host sets the
 strengths with `RT64::setPostEffectStrengths`.
 
 `ConkerBloomPS` also makes the lights' stars and rays, from the same small picture. What lands on the
@@ -587,6 +586,37 @@ what: kind 0x2F is the chainsaw's, 0x33 and 0x34 the katana's), and `func_15138C
 they died is seen as the next frame starts. Its colour goes by the character's model, as `func_15137610` picks
 it for a shot: blood, or the Tediz' stuffing. With `CONKER_AIM_LOG` set the log tells of each (`[blood]`).
 `CONKER_SCREEN_TEST=1` shows them all in turn, four seconds each.
+
+The game's HUD, fades and text are part of that picture, so all but the television and the darker corners go on
+before they're drawn. The host puts an extended command in the frame's list, `gEXConkerScenePoint`
+(`host/src/widescreen.cpp`), where `func_150198FC` starts (the 3D is drawn, what goes over the whole frame is
+next) or at the frame's first speech bubble (`func_1516B6BC`, among the last particles). `State` keeps it as a
+place among the workload's draw calls; `FramebufferRenderer::addFramebuffer` ends a raster scene there, and
+`recordFramebuffer` draws the effects between that scene and the next (`submitConkerScene`), into the game's own
+color target, with the same shader. `RenderTarget::conkerSceneDone` tells `VIRenderer` to leave them out. With no
+point in a frame (split screen, a kind of motion blur, the netplay harness, `CONKER_NO_SCENE_PASS` set) they all
+go on as the frame is presented, HUD included.
+
+A second point, in `func_150195A0` with the level and its objects drawn and the see-through particles next, is for
+what's worked out from the depth (`render/rt64_conker_depth.h`), so that smoke and fire aren't shaded. The camera
+comes from the last projection across the frame before it (`findConkerView`). The **ambient occlusion**
+(`ConkerDepthPS`) is worked out at half size, blurred without crossing edges and multiplied into the picture, and
+fades out before the fog. The **reflections** need to know what shines: the game draws that with environment
+mapping (`G_TEXTURE_GEN`), which `GBI_F3DEX2CBFD` marks with a bit of the geometry mode above the game's own. The
+raster shaders already use both of their outputs to blend, so those calls are drawn again into a picture of their
+own (`ConkerShinyVS`, `ConkerShinyPS`), with the side each faces, smooth as the model's normals are, read back from
+its generated texture coordinates; `ConkerReflectPS` follows each reflected way through the depth until it meets
+something on the screen. It goes over the game's own shine, which stays where there's nothing to reflect.
+Water isn't marked as anything, but is the only thing drawn the way it is (`isConkerWater`): see-through over
+what's there with the depth tested and not written (render mode 0x4A50), from both sides, and level. It faces up,
+with ripples that go with its texture. `CONKER_SCENE_VIEW=shade` (or `reflections`) shows one of the two alone.
+
+**Rounder Characters** (`RSP::drawRoundTriCBFD`, `RT64::setModelRoundness`): as the display list is read, each triangle
+of what the game draws as an object is split in 16 along its edges' curves (PN triangles' edges), worked out from
+the side each vertex faces, which F3DEX2CBFD keeps for the lighting. An edge's curve depends on its two ends only,
+so no cracks open between triangles; one between two matrices stays straight. So does one that leans as a box's
+corner does, and the models listed in `host/src/interpolation.cpp` (`stiff`), which have flat sides. The levels have
+no such normals, only painted light, and keep their shape. Anywhere on the screen, split screen included.
 
 RecompFrontend (`recompfrontend.patch`): mouse buttons can be bound, with the
 keyboard's controls (and in single player with the controller's too, as both are

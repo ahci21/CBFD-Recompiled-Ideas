@@ -93,6 +93,23 @@ namespace {
         put_command(rdram, dl, (rt64_extended_opcode << 24) | g_ex_popmatrixgroup_v1, 1);
     }
 
+    // Visuals: Rounder Characters bends the outlines of what's tagged here (RT64's loadRoundVerticesCBFD), but of these, which
+    // are things with flat sides, lit as smoothly as the characters: the Nintendo 64 and Rareware logos' of the opening.
+    constexpr uint32_t stiff_object = 0x00800000u;
+
+    bool stiff(uint8_t* rdram, uint32_t object) {
+        constexpr uint32_t characters = 0x800CC2D0u, character_size = 0x32C, most_characters = 64;
+        if (object >= most_characters) {
+            return false;
+        }
+        switch (MEM_BU(0x4, (gpr)(int32_t)(characters + object * character_size))) {
+        case 0x06: case 0x56: case 0x6F:
+            return true;
+        default:
+            return false;
+        }
+    }
+
     // Game frames so far (conker::shadows::game_frame), and the last one each shadow (by its
     // index) was drawn in. The shadow being drawn: its index, and where its commands start.
     uint32_t game_frames = 0;
@@ -135,7 +152,7 @@ extern "C" void conker_object_matrix_group_begin(uint8_t* rdram, recomp_context*
     const uint32_t object = (uint32_t)ctx->r5 & 0xFFFF;
     const uint32_t kind = (uint32_t)MEM_W(0x168, ctx->r29) & 0xFF;
     gpr dl = ctx->r4;
-    put_group(rdram, dl, 0x43000000u | (kind << 16) | object, object_group_params);
+    put_group(rdram, dl, 0x43000000u | (stiff(rdram, object) ? stiff_object : 0) | ((kind & 0x7F) << 16) | object, object_group_params);
     ctx->r4 = dl;
 }
 
