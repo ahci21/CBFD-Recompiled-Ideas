@@ -9,6 +9,11 @@
 // the game has are kept in cheat_codes.txt beside the settings, and put back as it boots (just after it clears
 // them), and the codes are on again without typing them.
 //
+// Unlock All Chapters (General tab): what the game's own code for it does, without the code. The bar's Chapters menu
+// (func_151DF574) makes a mask of the chapter's scenes that can be picked, from those the save has reached
+// (func_1509D08C), and with the cheats' bit 0x8000 on it's all of them. With the setting on, that one test finds the bit
+// on. Neither the cheats nor the save's record change, so turning it off gives the save's own chapters back.
+//
 // Off (the default, as the original game) leaves the bits alone and forgets the ones kept. Never in a netplay
 // match: the game's memory has to be the same on every machine.
 
@@ -31,6 +36,7 @@
 namespace {
     namespace options {
         const std::string remember = "remember_cheat_codes";
+        const std::string unlock_chapters = "unlock_chapters";
     }
     enum class Remember : uint32_t { Off, On };
 
@@ -90,7 +96,34 @@ void conker::cheat_codes::add_options(recomp::config::Config& config) {
         "<recomp-color primary>Off</recomp-color> matches the original game, and forgets the codes kept (they stay on "
         "until the game is closed). Not in netplay matches.",
         choices, Remember::Off);
+    static const std::vector<recomp::config::ConfigOptionEnumOption> chapters = {
+        {Remember::Off, "Off", "Off"},
+        {Remember::On, "On", "On"},
+    };
+    config.add_enum_option(options::unlock_chapters, "Unlock All Chapters",
+        "Every chapter and scene can be picked in the game's <recomp-color primary>Chapters</recomp-color> menu, reached "
+        "or not. Your saved games aren't changed: <recomp-color primary>Off</recomp-color> shows again only what they've "
+        "reached, as the original game does.",
+        chapters, Remember::Off);
     options_added = true;
+}
+
+namespace {
+    bool chapters_unlocked() {
+        if (!options_added || conker::netplay_profile::active()) {
+            return false;
+        }
+        recomp::config::Config* config = recompui::config::find_option_config(options::unlock_chapters);
+        return config != nullptr && static_cast<Remember>(std::get<uint32_t>(config->get_option_value(options::unlock_chapters))) == Remember::On;
+    }
+}
+
+// func_151DF574 (the bar's Chapters menu) at 0x151DF690, with the cheats' bit 0x8000 in $t7, about to be tested.
+extern "C" void conker_chapters_unlocked(uint8_t* rdram, recomp_context* ctx) {
+    (void)rdram;
+    if (chapters_unlocked()) {
+        ctx->r15 = 0x8000;
+    }
 }
 
 // func_151EEFF0 at 0x151EEFF8, just after it cleared the cheats as the game boots: the kept ones put back.
